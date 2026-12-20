@@ -1,0 +1,12 @@
+.git
+.venv
+**/.local
+.local
+**/node_modules
+**/__pycache__
+**/.next
+.env*
+**/.env*
+apps/web
+.pytest_cache
+.ruff_cache

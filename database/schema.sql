@@ -1,0 +1,147 @@
+-- Initial migration. Apply once to an empty PostgreSQL 16 database as the migration owner.
+BEGIN;
+
+CREATE TABLE projects (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id text NOT NULL CHECK (btrim(owner_id) <> ''), -- verified issuer + subject
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 100),
+    github_repo_id bigint NOT NULL CHECK (github_repo_id > 0),
+    repository_url text NOT NULL CHECK (repository_url ~ '^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'),
+    base_branch text NOT NULL CHECK (base_branch <> ''),
+    staging_url text NOT NULL CHECK (staging_url LIKE 'https://%'),
+    provider text NOT NULL,
+    language text NOT NULL,
+    CHECK (provider = 'playwright' AND language = 'typescript'),
+    mcp_config jsonb NOT NULL DEFAULT '{"profile":"managed-playwright"}'
+        CHECK (jsonb_typeof(mcp_config) = 'object'
+            AND mcp_config - 'profile' - 'browser' = '{}'::jsonb
+            AND jsonb_typeof(mcp_config->'profile') IS NOT DISTINCT FROM 'string'
+            AND mcp_config->>'profile' ~ '^[a-z0-9-]{1,64}$'
+            AND (NOT (mcp_config ? 'browser') OR
+                 mcp_config->'browser' IN ('"chromium"', '"firefox"', '"webkit"'))),
+    secret_ref text NOT NULL UNIQUE CHECK (secret_ref <> ''), -- opaque vault ID, never a token
+    create_key uuid NOT NULL,
+    create_digest bytea NOT NULL CHECK (octet_length(create_digest) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (owner_id, create_key),
+    UNIQUE (owner_id, github_repo_id, base_branch)
+);
+
+CREATE INDEX projects_by_owner ON projects (owner_id, created_at DESC, id DESC);
+
+-- A version starts as a proposal. Only an approved version can satisfy a generation FK.
+CREATE TABLE frameworks (
+    project_id uuid NOT NULL REFERENCES projects(id),
+    version integer NOT NULL CHECK (version > 0),
+    analysis_id uuid NOT NULL UNIQUE,
+    source_sha text NOT NULL CHECK (source_sha ~ '^[0-9a-f]{40}$'),
+    proposed_rules text NOT NULL CHECK (char_length(proposed_rules) <= 50000 AND proposed_rules ~ '[^[:space:]]'),
+    approved_rules text CHECK (char_length(approved_rules) <= 50000 AND approved_rules ~ '[^[:space:]]'),
+    approved_by text,
+    approved_at timestamptz,
+    approved boolean GENERATED ALWAYS AS (approved_at IS NOT NULL) STORED,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, version),
+    UNIQUE (project_id, version, approved),
+    CHECK (num_nonnulls(approved_rules, approved_by, approved_at) IN (0, 3))
+);
+
+CREATE FUNCTION protect_framework() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.approved_at IS NOT NULL THEN
+            RAISE EXCEPTION 'insert a proposal first';
+        END IF;
+    ELSIF OLD.approved_at IS NOT NULL OR NEW.approved_at IS NULL OR
+        ROW(NEW.project_id, NEW.version, NEW.analysis_id, NEW.source_sha, NEW.proposed_rules, NEW.created_at)
+        IS DISTINCT FROM
+        ROW(OLD.project_id, OLD.version, OLD.analysis_id, OLD.source_sha, OLD.proposed_rules, OLD.created_at)
+    THEN
+        RAISE EXCEPTION 'only the first approval may change a proposal';
+    END IF;
+    IF NEW.approved_at IS NOT NULL AND NEW.approved_by IS DISTINCT FROM
+        (SELECT owner_id FROM projects WHERE id = NEW.project_id) THEN
+        RAISE EXCEPTION 'only the project owner can approve';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER framework_guard BEFORE INSERT OR UPDATE ON frameworks
+    FOR EACH ROW EXECUTE FUNCTION protect_framework();
+
+-- The queued rows double as a durable dispatch list; Redis contains job IDs only.
+CREATE TABLE jobs (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES projects(id),
+    request_key uuid NOT NULL,
+    request_digest bytea NOT NULL CHECK (octet_length(request_digest) = 32),
+    kind text NOT NULL CHECK (kind IN ('analysis','generation')),
+    framework_version integer,
+    requires_approval boolean GENERATED ALWAYS AS (kind = 'generation') STORED,
+    FOREIGN KEY (project_id, framework_version, requires_approval)
+        REFERENCES frameworks(project_id, version, approved),
+    input_type text CHECK (input_type IN ('feature','test_case')),
+    input_text text CHECK (char_length(input_text) <= 100000 AND input_text ~ '[^[:space:]]'),
+    CHECK ((kind = 'analysis' AND num_nonnulls(framework_version,input_type,input_text) = 0)
+        OR (kind = 'generation' AND num_nonnulls(framework_version,input_type,input_text) = 3)),
+    status text NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','running','blocked','failed','succeeded','draft_pr')),
+    stage text NOT NULL DEFAULT 'pending'
+        CHECK (stage IN ('pending','checkout','analyse','retrieve','inspect','generate','verify','publish')),
+    base_sha text CHECK (base_sha ~ '^[0-9a-f]{40}$'),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    repairs integer NOT NULL DEFAULT 0 CHECK (repairs BETWEEN 0 AND 2),
+    lease_id uuid,
+    lease_until timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    error_code text CHECK (error_code IN ('needs_input','access_denied','repo_changed',
+        'mcp_unavailable','locator_unverified','unsafe_change','timeout',
+        'verification_failed','publication_failed','internal_error')),
+    summary text, -- sanitised user-facing text only
+    test_result text CHECK (test_result IN ('passed','failed')),
+    commit_sha text CHECK (commit_sha ~ '^[0-9a-f]{40}$'),
+    pr_url text CHECK (pr_url ~ '^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$'),
+    UNIQUE (project_id, request_key),
+    UNIQUE (project_id, id, kind, base_sha, status),
+    CHECK ((kind = 'analysis' AND stage IN ('pending','checkout','analyse'))
+        OR (kind = 'generation' AND stage <> 'analyse')),
+    CHECK (status NOT IN ('succeeded','draft_pr') OR
+        stage = CASE WHEN kind = 'analysis' THEN 'analyse' ELSE 'publish' END),
+    CHECK ((status = 'running' AND num_nonnulls(lease_id,lease_until) = 2)
+        OR (status <> 'running' AND num_nonnulls(lease_id,lease_until) = 0)),
+    CHECK ((status IN ('blocked','failed','succeeded','draft_pr')) = (finished_at IS NOT NULL)),
+    CHECK ((status IN ('blocked','failed')) = (error_code IS NOT NULL)),
+    CHECK (status NOT IN ('blocked','failed') OR summary IS NOT NULL),
+    CHECK (kind <> 'analysis' OR (repairs = 0 AND status <> 'draft_pr'
+        AND num_nonnulls(test_result,commit_sha,pr_url) = 0)),
+    CHECK (status NOT IN ('succeeded','draft_pr') OR base_sha IS NOT NULL),
+    CHECK ((pr_url IS NOT NULL) = (kind = 'generation' AND status IN ('succeeded','draft_pr'))),
+    CHECK (pr_url IS NULL OR (commit_sha IS NOT NULL AND test_result IS NOT DISTINCT FROM
+        CASE WHEN status = 'succeeded' THEN 'passed' ELSE 'failed' END))
+);
+
+ALTER TABLE frameworks ADD COLUMN analysis_kind text GENERATED ALWAYS AS ('analysis'::text) STORED,
+    ADD analysis_status text GENERATED ALWAYS AS ('succeeded'::text) STORED,
+    ADD FOREIGN KEY (project_id, analysis_id, analysis_kind, source_sha, analysis_status)
+        REFERENCES jobs(project_id, id, kind, base_sha, status);
+
+-- Expose the output of analysis without using the generation-only input column.
+CREATE VIEW job_results AS
+    SELECT j.id, j.project_id, j.kind, j.status, j.stage,
+           coalesce(j.framework_version, f.version) AS framework_version,
+           j.attempts, j.repairs, j.base_sha, j.commit_sha, j.test_result,
+           j.pr_url, j.summary, j.error_code, j.created_at, j.finished_at
+      FROM jobs j LEFT JOIN frameworks f ON j.id = f.analysis_id;
+
+CREATE VIEW project_versions AS
+    SELECT project_id, max(version) AS latest_version,
+           max(version) FILTER (WHERE approved) AS active_version
+      FROM frameworks GROUP BY project_id;
+
+CREATE UNIQUE INDEX one_active_analysis ON jobs(project_id)
+    WHERE kind = 'analysis' AND status IN ('queued','running');
+CREATE INDEX jobs_history ON jobs(project_id, created_at DESC, id DESC);
+CREATE INDEX dispatch_queue ON jobs(created_at) WHERE status = 'queued';
+CREATE INDEX expired_leases ON jobs(lease_until) WHERE status = 'running';
+COMMIT;

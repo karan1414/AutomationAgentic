@@ -1,0 +1,61 @@
+"""Run with celery -A apps.worker.main:app worker, plus python -m apps.worker.main."""
+
+import logging
+import os
+import time
+from contextlib import contextmanager
+
+from celery import Celery
+
+from packages.github import GitHub
+from packages.runtime.intelligence import IsolatedAgent
+from packages.runtime.sandbox import reap
+from packages.runtime.vault import FileVault
+from packages.store import Store
+from packages.verification import Runner
+
+from .flow import process
+
+app = Celery("automation", broker=os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+app.conf.update(
+    task_ignore_result=True,
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    worker_prefetch_multiplier=1,
+    task_time_limit=1810,
+    accept_content=["json"],
+    broker_connection_retry_on_startup=True,
+    task_serializer="json",
+)
+
+
+@contextmanager
+def dependencies(project):
+    credentials = FileVault().get(project["secret_ref"])
+    secrets = tuple(v for k, v in credentials.items() if k != "username" and v)
+    with GitHub(credentials.pop("github_token")) as github:
+        yield github, IsolatedAgent(project, credentials), Runner(project, credentials), secrets
+
+
+@app.task(name="automation.execute")
+def execute(job_id):
+    process(job_id, Store(os.environ["DATABASE_URL"]), dependencies)
+
+
+def dispatch():
+    store = Store(os.environ["DATABASE_URL"])
+    last_reap = 0
+    while True:
+        try:
+            for job_id in store.queued():
+                execute.apply_async(args=[str(job_id)], expires=30)
+            if time.monotonic() - last_reap >= 60:
+                last_reap = time.monotonic()
+                reap()
+        except Exception as exc:
+            logging.warning("Dispatcher retry: %s", type(exc).__name__)
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    dispatch()

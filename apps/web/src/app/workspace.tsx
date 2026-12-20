@@ -1,0 +1,396 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  ArrowUpRight,
+  Check,
+  FileUp,
+  GitBranch,
+  GitPullRequest,
+  History,
+  KeyRound,
+  Play,
+  RefreshCw,
+} from 'lucide-react';
+import { ApiError, message, running, type Client, type Framework, type Job, type Project } from '../api';
+import { Rotate } from './settings';
+
+type Props = { api: Client; initial: Project };
+
+export function Workspace({ api, initial }: Props) {
+  const [project, setProject] = useState(initial);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [draft, setDraft] = useState<Framework>();
+  const [active, setActive] = useState<Framework>();
+  const [error, setError] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const revision = useRef(0);
+  const id = project.id;
+  const analysing = jobs.some((j) => j.kind === 'analysis' && running(j));
+
+  const refresh = useCallback(async () => {
+    const seq = ++revision.current;
+    try {
+      const history = await api.jobs(id);
+      const current = await api.project(id);
+      const [latest, approved] = await Promise.all([
+        current.latest_version && current.latest_version !== current.active_version
+          ? api.framework(id, current.latest_version)
+          : undefined,
+        current.active_version ? api.framework(id, current.active_version) : undefined,
+      ]);
+      if (revision.current !== seq) return;
+      setProject(current);
+      setActive(approved);
+      setDraft(latest);
+      setJobs(history);
+      setLoaded(true);
+      setError('');
+    } catch (e) {
+      if (revision.current === seq) setError(message(e));
+    }
+  }, [api, id]);
+
+  useEffect(() => {
+    void refresh();
+    return () => {
+      ++revision.current;
+    };
+  }, [refresh]);
+
+  const pendingIds = jobs
+    .filter(running)
+    .map((job) => job.id)
+    .join(',');
+  useEffect(() => {
+    if (!pendingIds) return;
+    const pending = pendingIds.split(',');
+    let stop = false;
+    let delay = 1200;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      const seq = revision.current;
+      try {
+        const updates = await Promise.all(pending.map((jobId) => api.job(id, jobId)));
+        if (stop) return;
+        if (seq !== revision.current) {
+          timer = setTimeout(poll, delay);
+          return;
+        }
+        if (updates.some((j) => j.kind === 'analysis' && !running(j))) {
+          await refresh();
+        } else {
+          setJobs((prev) => prev.map((j) => updates.find((u) => u.id === j.id) ?? j));
+          setError('');
+        }
+      } catch (e) {
+        if (!stop) setError(message(e));
+      }
+      if (!stop) {
+        delay = Math.min(10000, delay * 1.6);
+        timer = setTimeout(poll, delay);
+      }
+    }
+    timer = setTimeout(poll, delay);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [api, id, pendingIds, refresh]);
+
+  async function analyse() {
+    if (busy || analysing) return;
+    setBusy(true);
+    try {
+      await api.submit(id, { kind: 'analysis' });
+      await refresh();
+    } catch (e) {
+      await refresh();
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack workspace">
+      <div className="row">
+        <div>
+          <h1>{project.name}</h1>
+          <p className="repo">
+            <GitBranch />
+            {project.repository_url.slice(19)} · {project.base_branch}
+          </p>
+        </div>
+        <div className="actions">
+          <button className="outline" onClick={() => setEditing(!editing)}>
+            <KeyRound />
+            Credentials
+          </button>
+          <button className="outline" disabled={!loaded || busy || analysing} onClick={analyse}>
+            <RefreshCw />
+            {analysing ? 'Analysing…' : 'Analyse repository'}
+          </button>
+        </div>
+      </div>
+      {editing && <Rotate api={api} id={id} close={() => setEditing(false)} />}
+      {error && (
+        <div role="alert">
+          {error}{' '}
+          <button className="quiet" onClick={refresh}>
+            Reload
+          </button>
+        </div>
+      )}
+      {!loaded && !error && <p role="status">Loading project…</p>}
+      {loaded && (
+        <>
+          {!draft && !active && (
+            <section className="panel">
+              <h2>{analysing ? 'Analysing your repository' : 'No framework yet'}</h2>
+              <p>
+                {analysing
+                  ? 'This page updates automatically when your rules are ready to review.'
+                  : 'Run repository analysis and approve its rules before generating tests.'}
+              </p>
+            </section>
+          )}
+          {draft && (
+            <Approval key={draft.version} draft={draft} api={api} refresh={refresh} stale={setError} />
+          )}
+          {active && (
+            <section className="workGrid">
+              <Composer api={api} id={id} refresh={refresh} version={active.version} />
+              <aside className="panel">
+                <h2>
+                  <Check /> Active rules v{active.version}
+                </h2>
+                <p>Playwright · TypeScript</p>
+                <p className="meta">
+                  {project.mcp_config.profile} · {project.mcp_config.browser ?? 'chromium'}
+                </p>
+                <pre>{active.approved_rules}</pre>
+                <details>
+                  <summary>Original proposal</summary>
+                  <pre>{active.proposed_rules}</pre>
+                </details>
+              </aside>
+            </section>
+          )}
+          <section className="panel history">
+            <div className="row">
+              <h2>
+                <History /> Run history
+              </h2>
+              <button className="quiet" onClick={refresh}>
+                <RefreshCw />
+                Refresh
+              </button>
+            </div>
+            {!jobs.length && <p>Your analysis and test runs will appear here.</p>}
+            <div aria-live="polite">
+              {jobs.map((job) => (
+                <Run key={job.id} job={job} />
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Approval({
+  draft,
+  api,
+  refresh,
+  stale,
+}: {
+  draft: Framework;
+  api: Client;
+  refresh: () => Promise<void>;
+  stale: (s: string) => void;
+}) {
+  const [rules, setRules] = useState(draft.proposed_rules);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function approve() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.approve(draft.project_id, draft.version, rules);
+      await refresh();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'stale_version') {
+        await refresh();
+        stale('The framework changed. Review the latest version before approving.');
+      } else setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="panel stack">
+      <div>
+        <h2>Review proposed rules v{draft.version}</h2>
+        <p>Edit the conventions below. Approval applies only to future tests.</p>
+      </div>
+      <details>
+        <summary>Original proposal · {draft.source_sha.slice(0, 7)}</summary>
+        <pre>{draft.proposed_rules}</pre>
+      </details>
+      <label>
+        Framework rules
+        <textarea rows={10} value={rules} maxLength={50000} onChange={(e) => setRules(e.target.value)} />
+      </label>
+      {error && <div role="alert">{error}</div>}
+      <div className="end">
+        <button disabled={busy || !rules.trim()} onClick={approve}>
+          <Check />
+          Approve rules
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function Composer({
+  api,
+  id,
+  version,
+  refresh,
+}: {
+  api: Client;
+  id: string;
+  version: number;
+  refresh: () => Promise<void>;
+}) {
+  const [type, setType] = useState<'feature' | 'test_case'>('test_case');
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const file = useRef<HTMLInputElement>(null);
+
+  async function load(input: File) {
+    setBusy(true);
+    try {
+      if (input.size > 400000) throw new Error();
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(await input.arrayBuffer());
+      if (content.length > 100000) throw new Error();
+      setText(content);
+      setType('feature');
+      setError('');
+    } catch {
+      setError('Choose a UTF-8 feature file of at most 100,000 characters.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    try {
+      await api.submit(id, { kind: 'generation', input_type: type, input_text: text });
+      setText('');
+      setError('');
+      await refresh();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="panel stack" onSubmit={submit}>
+      <div>
+        <h2>Generate a test</h2>
+        <p>Describe the steps and expected result. Leave out credentials.</p>
+      </div>
+      <div className="row">
+        <select
+          aria-label="Input type"
+          value={type}
+          onChange={(e) => setType(e.target.value === 'feature' ? 'feature' : 'test_case')}
+        >
+          <option value="test_case">Test case</option>
+          <option value="feature">Gherkin feature</option>
+        </select>
+        <input
+          type="file"
+          hidden
+          ref={file}
+          accept=".feature,.txt"
+          onChange={(e) => {
+            const input = e.target.files?.[0];
+            if (input) void load(input);
+            e.target.value = '';
+          }}
+        />
+        <button type="button" className="quiet" disabled={busy} onClick={() => file.current?.click()}>
+          <FileUp />
+          Load feature
+        </button>
+      </div>
+      <textarea
+        aria-label="Scenario"
+        value={text}
+        maxLength={100000}
+        rows={7}
+        placeholder={
+          type === 'feature'
+            ? 'Feature: Sign in\n  Scenario: Valid account\n    Given …'
+            : 'Sign in with the test account. Verify that the Dashboard heading appears.'
+        }
+        onChange={(e) => setText(e.target.value)}
+        disabled={busy}
+      />
+      {error && <div role="alert">{error}</div>}
+      <div className="row">
+        <small>Using rules v{version}</small>
+        <button disabled={!text.trim() || busy}>
+          <Play />
+          Generate test
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Run({ job }: { job: Job }) {
+  const status = {
+    queued: 'Queued',
+    running: 'Running',
+    blocked: 'Action needed',
+    failed: 'Failed',
+    succeeded: 'Succeeded',
+    draft_pr: 'Draft PR',
+  }[job.status];
+  return (
+    <article className="run">
+      <div className="row">
+        <div className="actions">
+          <strong>{job.kind === 'analysis' ? 'Repository analysis' : 'Test generation'}</strong>
+          <span className={'badge ' + job.status}>{status}</span>
+        </div>
+        <small>{new Date(job.created_at).toLocaleString()}</small>
+      </div>
+      <p className="meta">
+        Stage: {job.stage} · Attempt {job.attempts}
+        {job.framework_version ? ' · Rules v' + job.framework_version : ''}
+        {job.kind === 'generation' && ' · Repairs ' + job.repairs + '/2'}
+        {job.test_result && ' · Tests ' + job.test_result}
+      </p>
+      {job.summary && <p>{job.summary}</p>}
+      {job.status === 'blocked' && <p>Resolve this issue and submit a new request.</p>}
+      {job.pr_url?.startsWith('https://github.com/') && (
+        <a href={job.pr_url} rel="noopener noreferrer" target="_blank">
+          <GitPullRequest />
+          {job.status === 'draft_pr' ? 'Review draft PR' : 'Review pull request'}
+          <ArrowUpRight />
+        </a>
+      )}
+    </article>
+  );
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Fixture store</title></head>
+  <body>
+    <main>
+      <h1>Fixture store</h1>
+      <form>
+        <label>Username <input name="username" autocomplete="off" required></label>
+        <label>Password <input name="password" type="password" autocomplete="off" required></label>
+        <button type="submit">Sign in</button>
+        <p role="alert"></p>
+      </form>
+    </main>
+    <script>
+      document.querySelector('form').addEventListener('submit', function (event) {
+        event.preventDefault();
+        const input = new FormData(this);
+        // Synthetic credentials only. This page is deliberately standalone for intercepted requests.
+        if (input.get('username') === 'sample-user' && input.get('password') === 'sample-pass') {
+          document.querySelector('main').innerHTML = '<h1>Dashboard</h1>';
+        } else {
+          document.querySelector('[role="alert"]').textContent = 'Invalid credentials';
+        }
+      });
+    </script>
+  </body>
+</html>

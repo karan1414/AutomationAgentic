@@ -1,0 +1,87 @@
+name: automation-agentic
+x-runtime: &runtime
+  image: aa-backend:local
+  restart: unless-stopped
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+x-db: &db
+  DATABASE_URL: postgresql://automation_app:${DB_APP_PASSWORD:?run make init}@db:5432/automation
+x-jobs: &jobs
+  <<: *db
+  REDIS_URL: redis://redis:6379/0
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: migration_owner
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run make init}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
+      POSTGRES_DB: automation
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./infra/init-db.sh:/docker-entrypoint-initdb.d/02-access.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "migration_owner", "-h", "127.0.0.1", "-d", "automation"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    <<: *runtime
+    build: {context: ., dockerfile: infra/Dockerfile}
+    environment:
+      <<: *db
+      VAULT_DIR: /vault
+      VAULT_KEY: ${VAULT_KEY:?run make init}
+      JWT_SECRET: ${JWT_SECRET:?run make init}
+      HMAC_KEY: ${HMAC_KEY:?run make init}
+      MCP_SERVERS: ${MCP_SERVERS:-}
+      STAGING_HOSTS: ${STAGING_HOSTS:-}
+    volumes: [vault:/vault]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  web:
+    image: aa-web:local
+    build: {context: apps/web, args: {API_ORIGIN: 'http://api:8000'}}
+    restart: unless-stopped
+    ports: ['127.0.0.1:${WEB_PORT:-3030}:3000']
+    depends_on:
+      api: {condition: service_healthy}
+  worker:
+    <<: *runtime
+    group_add: ['${DOCKER_GID:-0}']
+    command: ["celery","-A","apps.worker.main:app","worker","--loglevel=INFO","--concurrency=2"]
+    stop_grace_period: 60s
+    environment:
+      <<: *jobs
+      VAULT_KEY: ${VAULT_KEY}
+      VAULT_DIR: /vault
+      HERMES_API_KEY: ${HERMES_API_KEY:-}
+      MCP_SERVERS: ${MCP_SERVERS:-}
+      HERMES_MODEL: ${HERMES_MODEL:-}
+      HERMES_BASE_URL: ${HERMES_BASE_URL:-https://api.openai.com/v1}
+    volumes:
+      - vault:/vault:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+  dispatcher:
+    <<: *runtime
+    group_add: ['${DOCKER_GID:-0}']
+    command: ["python","-m","apps.worker.main"]
+    environment: *jobs
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+volumes:
+  data:
+  vault:

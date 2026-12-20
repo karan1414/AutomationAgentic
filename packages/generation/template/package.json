@@ -1,0 +1,13 @@
+{
+  "name": "staging-automation",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1",
+    "@types/node": "22.15.30",
+    "typescript": "5.8.3"
+  }
+}

@@ -1,0 +1,56 @@
+name: Validate AutomationAgentic
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: checks
+        ports: ['5432:5432']
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-retries=10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:5432/checks
+      CHECK_DOCKER: '1'
+      CHECK_MCP: '1'
+      CHECK_IMAGE: '1'
+      PLAYWRIGHT_EXECUTABLE_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: npm ci --prefix packages/generation --ignore-scripts
+      - run: uv run ruff check apps/api apps/worker packages tests
+      - run: psql -X -v ON_ERROR_STOP=1 "$TEST_DATABASE_URL" -f database/schema.sql -f database/verify.sql
+      - run: make init && docker compose config --quiet
+      - run: docker pull python:3.12-slim && docker pull mcr.microsoft.com/playwright:v1.56.1-noble
+      - run: docker build -f infra/agent.Dockerfile -t aa-agent:local .
+      - run: make check
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run generate && git diff --exit-code -- src/openapi.d.ts
+      - run: npm test && npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:ui
