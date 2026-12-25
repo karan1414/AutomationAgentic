@@ -11,7 +11,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ApiError, message, running, type Client, type Framework, type Job, type Project } from '../api';
-import { Rotate } from './settings';
+import { Reconnect, Rotate, TokenAccess } from './settings';
 
 type Props = { api: Client; initial: Project };
 
@@ -22,6 +22,7 @@ export function Workspace({ api, initial }: Props) {
   const [active, setActive] = useState<Framework>();
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const revision = useRef(0);
@@ -123,16 +124,29 @@ export function Workspace({ api, initial }: Props) {
           </p>
         </div>
         <div className="actions">
+          {!api.demo && project.github_connected && (
+            <button className="outline" onClick={() => setReconnecting(!reconnecting)}>
+              <GitBranch /> {reconnecting ? 'Close GitHub access' : 'GitHub access'}
+            </button>
+          )}
           <button className="outline" onClick={() => setEditing(!editing)}>
             <KeyRound />
             Credentials
           </button>
-          <button className="outline" disabled={!loaded || busy || analysing} onClick={analyse}>
+          <button className="outline" disabled={!loaded || !project.github_connected || busy || analysing} onClick={analyse}>
             <RefreshCw />
             {analysing ? 'Analysing…' : 'Analyse repository'}
           </button>
         </div>
       </div>
+      {(reconnecting || !project.github_connected) && (
+        <Reconnect api={api} project={project} done={(current) => {
+          setProject(current);
+          setReconnecting(false);
+          void refresh();
+        }} />
+      )}
+      {api.demo && <TokenAccess api={api} id={id} revision={jobs.filter(j => !running(j)).map(j => j.id).join(",")} done={() => { void refresh(); }} />}
       {editing && <Rotate api={api} id={id} close={() => setEditing(false)} />}
       {error && (
         <div role="alert">
@@ -160,7 +174,11 @@ export function Workspace({ api, initial }: Props) {
           )}
           {active && (
             <section className="workGrid">
-              <Composer api={api} id={id} refresh={refresh} version={active.version} />
+              {project.github_connected ? (
+                <Composer api={api} id={id} refresh={refresh} version={active.version} />
+              ) : (
+                <p>Reconnect your GitHub repository to generate a test.</p>
+              )}
               <aside className="panel">
                 <h2>
                   <Check /> Active rules v{active.version}
@@ -190,7 +208,7 @@ export function Workspace({ api, initial }: Props) {
             {!jobs.length && <p>Your analysis and test runs will appear here.</p>}
             <div aria-live="polite">
               {jobs.map((job) => (
-                <Run key={job.id} job={job} />
+                <Run key={job.id} job={job} demo={api.demo} />
               ))}
             </div>
           </section>
@@ -358,8 +376,9 @@ function Composer({
   );
 }
 
-function Run({ job }: { job: Job }) {
-  const status = {
+function Run({ job, demo }: { job: Job; demo: boolean }) {
+  const preview = demo && job.status === 'blocked' && job.stage === 'publish' && job.test_result && job.error_code === 'needs_input';
+  const status = preview ? 'Local result' : {
     queued: 'Queued',
     running: 'Running',
     blocked: 'Action needed',
@@ -377,17 +396,19 @@ function Run({ job }: { job: Job }) {
         <small>{new Date(job.created_at).toLocaleString()}</small>
       </div>
       <p className="meta">
-        Stage: {job.stage} · Attempt {job.attempts}
+        Stage: {preview ? 'Complete' : { generate: 'Generating', verify: 'Verifying', publish: 'Creating draft PR' }[job.stage as string] ?? job.stage} · Attempt {job.attempts}
         {job.framework_version ? ' · Rules v' + job.framework_version : ''}
         {job.kind === 'generation' && ' · Repairs ' + job.repairs + '/2'}
         {job.test_result && ' · Tests ' + job.test_result}
       </p>
-      {job.summary && <p>{job.summary}</p>}
-      {job.status === 'blocked' && <p>Resolve this issue and submit a new request.</p>}
+      {job.summary && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{job.summary}</p>}
+      {!preview && job.status === 'blocked' && <p>{demo && job.error_code === 'access_denied'
+        ? 'Check or update GitHub access above, then submit a new request.'
+        : 'Resolve this issue and submit a new request.'}</p>}
       {job.pr_url?.startsWith('https://github.com/') && (
         <a href={job.pr_url} rel="noopener noreferrer" target="_blank">
           <GitPullRequest />
-          {job.status === 'draft_pr' ? 'Review draft PR' : 'Review pull request'}
+          Review draft PR
           <ArrowUpRight />
         </a>
       )}

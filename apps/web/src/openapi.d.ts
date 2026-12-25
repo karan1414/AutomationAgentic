@@ -4,6 +4,184 @@
  */
 
 export interface paths {
+    "/auth/github/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["startGithubLogin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/github/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["finishGithubLogin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/github/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["startInstallation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/github/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["finishInstallation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/github/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["receiveGithubWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/installation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["reconnectProject"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/github/installations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listInstallations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/github/installations/{installation_id}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listRepositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/github/installations/{installation_id}/repositories/{github_repo_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listBranches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/capabilities": {
         parameters: {
             query?: never;
@@ -30,7 +208,7 @@ export interface paths {
         get: operations["listProjects"];
         put?: never;
         /**
-         * @description Verify GitHub token, repository, base branch, staging policy and MCP settings.
+         * @description Verify user and installation access, repository, base branch, staging policy and MCP settings.
          *     Default to the GitHub default branch. A repository needs a base commit.
          *     Save secrets in a vault. Submit an analysis job separately after creation.
          *     Existing owner/repository/branch with a new key returns 409.
@@ -53,6 +231,26 @@ export interface paths {
         };
         get: operations["getProject"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/github-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** @description Local no-login workspace only. Checks saved repository access without returning credentials. */
+        get: operations["getProjectGitHubTokenStatus"];
+        /** @description Validate and encrypt a replacement token, preserving staging credentials. Rejected during active jobs. */
+        put: operations["saveProjectGitHubToken"];
         post?: never;
         delete?: never;
         options?: never;
@@ -170,14 +368,34 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Session: {
+            login: string;
+            github_id?: number;
+            /** @constant */
+            demo?: true;
+            csrf_token: string;
+        } & (unknown | unknown);
         Error: {
             /** @enum {string} */
-            code: "unauthenticated" | "access_denied" | "not_found" | "invalid_input" | "unsupported_stack" | "invalid_mcp" | "missing_base_commit" | "project_exists" | "approval_required" | "stale_version" | "analysis_active" | "key_conflict" | "rate_limited" | "unavailable" | "internal_error";
+            code: "unauthenticated" | "csrf_invalid" | "access_denied" | "not_found" | "invalid_input" | "unsupported_stack" | "invalid_mcp" | "missing_base_commit" | "project_exists" | "approval_required" | "stale_version" | "analysis_active" | "connection_conflict" | "github_unavailable" | "key_conflict" | "rate_limited" | "unavailable" | "internal_error";
             message: string;
             request_id: string;
         };
+        Installation: {
+            id: number;
+            account: string;
+            /** Format: uri */
+            manage_url?: string;
+        };
+        Repository: {
+            id: number;
+            full_name: string;
+            default_branch: string;
+        };
+        Branch: {
+            name: string;
+        };
         Credentials: {
-            github_token: string;
             username?: string;
             password?: string;
             mcp_token?: string;
@@ -199,8 +417,8 @@ export interface components {
         };
         ProjectSettings: {
             name: string;
-            /** Format: uri */
-            repository_url: string;
+            github_repo_id: number;
+            installation_id?: number;
             /** Format: uri */
             staging_url: string;
             base_branch?: string;
@@ -211,9 +429,12 @@ export interface components {
             mcp_config?: components["schemas"]["McpConfig"];
         };
         CreateProject: {
-            credentials: components["schemas"]["Credentials"];
-        } & components["schemas"]["ProjectSettings"];
+            credentials?: components["schemas"]["Credentials"];
+        } & WithRequired<components["schemas"]["ProjectSettings"], "installation_id">;
         Project: {
+            github_connected: boolean;
+            /** Format: uri */
+            repository_url: string;
             /** Format: uuid */
             id: string;
             /** Format: date-time */
@@ -326,6 +547,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+        Csrf: string;
         ProjectId: string;
         Version: number;
         /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
@@ -339,6 +562,282 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    startGithubLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Navigate to GitHub for consent or return with a safe error. */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    finishGithubLogin: {
+        parameters: {
+            query?: {
+                state?: string;
+                code?: string;
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Return to the configured workspace. Success sets an HttpOnly session cookie. */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current identity and session-bound CSRF token. Never cache. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session revoked and cookie cleared. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    startInstallation: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-use installation link for this session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uri */
+                        url: string;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    finishInstallation: {
+        parameters: {
+            query?: {
+                installation_id?: number;
+                setup_action?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Return to workspace with installation result. */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    receiveGithubWebhook: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-GitHub-Event": string;
+                "X-GitHub-Delivery": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Verified event processed or already received. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    reconnectProject: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    installation_id: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Same project, reconnected to its verified repository. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listInstallations: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible resources only. Omit next_page when complete. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Installation"][];
+                        next_page?: number;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listRepositories: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path: {
+                installation_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible resources only. Omit next_page when complete. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Repository"][];
+                        next_page?: number;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listBranches: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path: {
+                installation_id: number;
+                github_repo_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible resources only. Omit next_page when complete. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Branch"][];
+                        next_page?: number;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     listCapabilities: {
         parameters: {
             query?: never;
@@ -415,6 +914,8 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
                 /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
                 "Idempotency-Key": components["parameters"]["Key"];
             };
@@ -426,13 +927,12 @@ export interface operations {
                 /**
                  * @example {
                  *       "name": "Store QA",
-                 *       "repository_url": "https://github.com/example/store",
+                 *       "installation_id": 1,
+                 *       "github_repo_id": 2,
                  *       "provider": "playwright",
                  *       "language": "typescript",
                  *       "staging_url": "https://staging.example.org",
-                 *       "credentials": {
-                 *         "github_token": "EXAMPLE_ONLY"
-                 *       }
+                 *       "credentials": {}
                  *     }
                  */
                 "application/json": components["schemas"]["CreateProject"];
@@ -474,10 +974,69 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    replaceCredentials: {
+    getProjectGitHubTokenStatus: {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current repository connection status. Write access is confirmed during publication. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "not_connected" | "connected" | "reconnect_required";
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    saveProjectGitHubToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    github_token: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Access saved. No credential is returned. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    replaceCredentials: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
             path: {
                 project_id: components["parameters"]["ProjectId"];
             };
@@ -518,7 +1077,10 @@ export interface operations {
     approveFramework: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
             path: {
                 project_id: components["parameters"]["ProjectId"];
                 version: components["parameters"]["Version"];
@@ -576,6 +1138,8 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
                 /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
                 "Idempotency-Key": components["parameters"]["Key"];
             };

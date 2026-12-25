@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from packages.core import Scenario, Snapshot
+from packages.core.test_policy import RESTRICTIONS
 
 from . import Hermes
 
@@ -166,7 +167,7 @@ def analyse(snapshot: Snapshot, model: Hermes) -> str:
         "naming, helpers, imports, locators, assertions, dependencies and checks. Separate "
         "recommendations from evidence. Prioritise configuration, identify conflicts and gaps. "
         "If no existing suite is evident recommend a NEW Playwright Test TypeScript setup. "
-        "Do not invent files, commands or observations."
+        "Do not invent files, commands or observations. " + RESTRICTIONS
     )
     parts = [model.ask(prompt, {"source": batch}, Rules).text for batch in batches or [""]]
     rules = (
@@ -176,7 +177,7 @@ def analyse(snapshot: Snapshot, model: Hermes) -> str:
             prompt + " Consolidate these partial reports.", {"reports": parts}, Rules
         ).text
     )
-    return model.clean(f"{rules}\n\nScan of {snapshot.sha}: {coverage}.")
+    return model.clean(f"{rules}\n\n{RESTRICTIONS}\nScan of {snapshot.sha}: {coverage}.")
 
 
 def retrieve(snapshot: Snapshot, rules: str, scenario: Scenario, model: Hermes) -> str:

@@ -47,7 +47,7 @@ flowchart LR
 3. Walk the steps on staging. Validate each new locator in its actual page state with a unique match and the intended action. Prefer [role, label or stable test ID](https://playwright.dev/docs/locators). A transient snapshot reference is not a selector. If the expected result is absent, retain the expected result and report the discrepancy.
 4. **Existing suite:** extend the nearest suitable spec or step definition and reuse its imports. **New suite:** generate minimal configuration, package metadata, lockfile and first spec in the approved layout. A feature file is input, not a requirement to install Cucumber. Use existing BDD tooling where appropriate.
 5. Run applicable type, lint and affected test checks. Verify the requested scenarios actually ran. Allow up to two code repairs, never edits that remove checks, skip failures or change expectations to match a defect.
-6. Publish only the exact reviewed diff that ran. Passing checks yield a regular PR. A safe, reproducible failing test can yield a draft with evidence. Missing access, unsafe edits, missing infrastructure or unverified locators produce no new PR. Never merge automatically.
+6. Publish only the exact reviewed diff that ran. All generated PRs start as drafts. Report passing checks separately from reproducible assertion failures, including evidence for either outcome. Missing access, unsafe edits, missing infrastructure or unverified locators produce no new PR. Never merge automatically.
 
 ## Trust and operation
 

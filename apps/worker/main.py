@@ -7,7 +7,11 @@ from contextlib import contextmanager
 
 from celery import Celery
 
+from packages.core import Failure
+from packages.core.demo import OWNER, DemoRepository
 from packages.github import GitHub
+from packages.github.app import GitHubApp, InstallationRepository
+from packages.github.token import TokenRepository
 from packages.runtime.intelligence import IsolatedAgent
 from packages.runtime.sandbox import reap
 from packages.runtime.vault import FileVault
@@ -31,10 +35,26 @@ app.conf.update(
 
 @contextmanager
 def dependencies(project):
-    credentials = FileVault().get(project["secret_ref"])
+    raw = FileVault().get(project["secret_ref"])
+    credentials = {k: raw[k] for k in ("username", "password", "mcp_token") if k in raw}
     secrets = tuple(v for k, v in credentials.items() if k != "username" and v)
-    with GitHub(credentials.pop("github_token")) as github:
-        yield github, IsolatedAgent(project, credentials), Runner(project, credentials), secrets
+    if project["owner_id"] == OWNER:
+        if os.getenv("LOCAL_DEMO") != "1":
+            raise Failure("access_denied", "Local demo mode is disabled.")
+        token = raw.get("github_token")
+        if token:
+            with GitHub(token) as gh:
+                yield (
+                    TokenRepository(gh, project),
+                    IsolatedAgent(project, credentials),
+                    Runner(project, credentials),
+                    (*secrets, token),
+                )
+            return
+        github = DemoRepository()
+    else:
+        github = InstallationRepository(GitHubApp(Store(os.environ["DATABASE_URL"])), project)
+    yield github, IsolatedAgent(project, credentials), Runner(project, credentials), secrets
 
 
 @app.task(name="automation.execute")
@@ -52,6 +72,7 @@ def dispatch():
             if time.monotonic() - last_reap >= 60:
                 last_reap = time.monotonic()
                 reap()
+                store.cleanup_auth()
         except Exception as exc:
             logging.warning("Dispatcher retry: %s", type(exc).__name__)
         time.sleep(5)

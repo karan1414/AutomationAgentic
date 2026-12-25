@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from packages.core import Evidence, Failure, Patch, Scenario, Snapshot
 from packages.core.profiles import endpoints
 from packages.core.safety import check_text, safe_path
+from packages.core.test_policy import RESTRICTIONS
 from packages.hermes import Hermes, repository
 
 from .browser import inspect_case
@@ -159,7 +160,8 @@ class Agent:
             "mapping key per verified_steps.outcomes string mapped to its literal test title. "
             "Use distinct titles for separate outcomes. Place specs under tests/ unless the "
             "project uses a different test directory. Never mock the application or inject content. "
-            "On repair, preserve all assertions and test title lines verbatim and change only the identified problem.",
+            "On repair, preserve all assertions and test title lines verbatim and change only the identified problem. "
+            + RESTRICTIONS,
             data,
             Changes,
         )

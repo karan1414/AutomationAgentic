@@ -43,8 +43,9 @@ class Action(BaseModel):
 
 
 PLAN = """Choose ONLY the next action to exercise this test on the current staging page.
-Use stable exact accessibility locators (role+name preferred; label for password). Never use a
-snapshot ref. Use $username / $password as value for account fields, never literal credentials.
+Prefer exact locators already used for the same controls in existing page objects. For example,
+use strategy "placeholder" for getByPlaceholder, not "label": visible text may not be an
+associated label. Otherwise prefer role and accessible name. Never use a snapshot ref. Use $username / $password as value for account fields, never literal credentials.
 submit means fill then Enter. Select verify on each expected result's actual target even if
 the displayed result is wrong; use a unique role without name for a heading with wrong text.
 Preserve original expectations; never invent selectors or try unrelated actions. Select done
@@ -62,11 +63,11 @@ async def call(session, tool, **arguments) -> str:
     return "\n".join(getattr(item, "text", "") for item in result.content)
 
 
-async def explore(session, model: Hermes, url, credentials, case, candidates) -> list[str]:
-    await call(session, "browser_navigate", url=url)
-    history = []
-    verified = False
-    for _ in range(24):
+async def rendered_snapshot(session, url):
+    # Client-rendered pages can briefly have an empty tree after navigation.
+    for attempt in range(11):
+        if attempt:
+            await asyncio.sleep(0.5)
         state = await call(session, "browser_snapshot")
         match = re.search(r"^- Page URL: (.+)$", state, re.MULTILINE)
         if not match or urlsplit(match[1])[:2] != urlsplit(url)[:2]:
@@ -75,6 +76,17 @@ async def explore(session, model: Hermes, url, credentials, case, candidates) ->
         if not snapshot:
             raise Failure("locator_unverified", "No inline accessibility tree was available.")
         tree = re.sub(r"\s*\[ref=[^\]]+\]", "", snapshot[1])
+        if tree.strip():
+            return urlsplit(match[1]).path, tree
+    raise Failure("locator_unverified", "The staging page remained empty after navigation.")
+
+
+async def explore(session, model: Hermes, url, credentials, case, candidates) -> list[str]:
+    await call(session, "browser_navigate", url=url)
+    history = []
+    verified = False
+    for _ in range(24):
+        path, tree = await rendered_snapshot(session, url)
         action = await asyncio.to_thread(
             model.ask,
             PLAN,
@@ -129,7 +141,6 @@ async def explore(session, model: Hermes, url, credentials, case, candidates) ->
             )
         elif action.operation == "click":
             await call(session, "browser_click", target=selector)
-        path = urlsplit(match[1]).path
         history.append(model.clean(f"{path}: {action.operation} {selector} {action.value}".strip()))
     raise Failure("timeout", "Inspection reached its action limit. Split this scenario.")
 

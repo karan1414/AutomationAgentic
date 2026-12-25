@@ -7,8 +7,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from packages.core import Evidence, Failure, Patch, Report, Snapshot
-from packages.core.safety import check_text, safe_path
+from packages.core.safety import SECRET, check_text, safe_path
 from packages.runtime.sandbox import RUNNER, sandbox, upload
+
+from .source import added_check, reject_source
 
 TEMPLATE = Path(__file__).parents[1] / "generation/template"
 TEST_DIRS = {
@@ -30,9 +32,6 @@ TEST_DIRS = {
     "playwright",
     "pom",
 }
-SKIP = re.compile(
-    r"\b(?:test|it|describe)(?:\.describe)?\s*\.\s*(?:skip|only|fail|fixme)\b|@ts-(?:ignore|nocheck)|eslint-disable|\.catch\s*\("
-)
 ASSERT = re.compile(r"\bexpect\s*\(")
 
 
@@ -59,19 +58,49 @@ def selectors(text):
         yield kind, value, name[2] if name else None
 
 
-def check_locators(original, candidate, evidence):
+def check_locators(original, candidate, evidence, filename=None, secrets=()):
     known = set(selectors("\n".join(evidence.locators)))
     for kind, value, name in Counter(selectors(candidate)) - Counter(selectors(original)):
         # An unnamed role is still checked for strict uniqueness when the test runs.
         if not any(k == kind and v == value and (not name or name == n) for k, v, n in known):
+            if filename:
+                offset = next(
+                    match.start()
+                    for match in LOCATOR.finditer(candidate)
+                    if next(selectors(candidate[match.start() :])) == (kind, value, name)
+                )
+                reject_source(
+                    filename,
+                    candidate,
+                    offset,
+                    "Locator was not verified on staging.",
+                    "Use a locator observed by browser inspection.",
+                    secrets,
+                    code="locator_unverified",
+                )
             raise Failure("locator_unverified", "New locators must match a target observed by MCP.")
 
 
-def preserve_assertions(previous, candidate):
+def preserve_assertions(previous, candidate, name=None, secrets=()):
     """Require the prior assertion lines and test titles to survive a repair."""
     old = Counter(line.strip() for line in previous.splitlines() if ASSERT.search(line))
     new = Counter(line.strip() for line in candidate.splitlines() if ASSERT.search(line))
     if old - new or Counter(TEST.findall(previous)) - Counter(TEST.findall(candidate)):
+        if name:
+            missing_titles = Counter(TEST.findall(previous)) - Counter(TEST.findall(candidate))
+            for match in re.finditer(r"[^\n]+", previous):
+                if match.group().strip() in old - new or any(
+                    title in missing_titles for title in TEST.findall(match.group())
+                ):
+                    reject_source(
+                        name,
+                        previous,
+                        match.start(),
+                        "An existing test or assertion was removed or changed.",
+                        "Restore the original test title and assertion.",
+                        secrets,
+                        original=True,
+                    )
         raise Failure("unsafe_change", "A test or assertion was removed or changed.")
 
 
@@ -91,13 +120,36 @@ def validate(snapshot: Snapshot, patch: Patch, evidence: Evidence, secrets=()):
         raise Failure("unsafe_change", "Run all changed specs.")
     for name, text in patch.files.items():
         p = safe_path(name)
-        check_text(text, secrets)
+        try:
+            check_text(text, secrets)
+        except Failure:
+            matches = [m.start() for m in SECRET.finditer(text)]
+            matches.extend(
+                text.index(value)
+                for value in secrets
+                if value and len(value) >= 4 and value in text
+            )
+            reject_source(
+                name,
+                text,
+                min(matches, default=0),
+                "Sensitive material detected.",
+                "Use environment references, not literal credentials.",
+                secrets,
+            )
         original = snapshot.root / p
         if not original.resolve().is_relative_to(snapshot.root.resolve()) or original.is_symlink():
             raise Failure("unsafe_change", "File escapes the snapshot.")
         if name in {"package.json", "package-lock.json", "tsconfig.json", "playwright.config.ts"}:
             if text != (TEMPLATE / name).read_text() or original.exists():
-                raise Failure("unsafe_change", "Only approved new-suite setup files can be added.")
+                reject_source(
+                    name,
+                    text,
+                    0,
+                    "Existing suite configuration cannot be changed.",
+                    "Keep existing configuration unchanged; add test or helper code only.",
+                    secrets,
+                )
             continue
         if (
             not re.fullmatch(r"[a-zA-Z0-9_./ -]+\.ts", name)
@@ -113,13 +165,34 @@ def validate(snapshot: Snapshot, patch: Patch, evidence: Evidence, secrets=()):
             )
         old = original.read_text() if original.exists() else ""
         if Counter(FAKE.findall(text)) - Counter(FAKE.findall(old)):
-            raise Failure(
-                "unsafe_change", "Live tests cannot mock the application or assert constants."
+            old_matches = Counter(FAKE.findall(old))
+            for match in FAKE.finditer(text):
+                if old_matches[match.group()]:
+                    old_matches[match.group()] -= 1
+                else:
+                    reject_source(
+                        name,
+                        text,
+                        match.start(),
+                        "Live tests cannot mock the application or assert constants.",
+                        "Exercise the real staging UI and assert its outcome.",
+                        secrets,
+                    )
+        violation = added_check(old, text)
+        if violation:
+            _, offset = violation
+            reject_source(
+                name,
+                text,
+                offset,
+                "Skipping or suppressing checks is not allowed.",
+                "Throw a clear error if credentials are missing; never skip. "
+                "Remove focused/expected-failure modifiers and suppression directives. "
+                "Let unexpected errors propagate.",
+                secrets,
             )
-        if Counter(SKIP.findall(text)) - Counter(SKIP.findall(old)):
-            raise Failure("unsafe_change", "Skipping checks or removing assertions is not allowed.")
-        preserve_assertions(old, text)
-        check_locators(old, text, evidence)
+        preserve_assertions(old, text, name, secrets)
+        check_locators(old, text, evidence, name, secrets)
     for name in patch.tests:
         if (
             not name.endswith((".spec.ts", ".test.ts"))

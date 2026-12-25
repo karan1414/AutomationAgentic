@@ -17,11 +17,6 @@ SHA = re.compile("[0-9a-f]{40}")
 LIMIT = 100 * 1024 * 1024
 
 
-def verify_repo(url, branch, github_token):
-    with GitHub(github_token) as gh:
-        return gh.verify(url, branch)
-
-
 def _slug(url):
     match = URL.fullmatch(url)
     if not match or any(s in {".", ".."} for s in match[1].split("/")):
@@ -100,7 +95,7 @@ class GitHub:
         ):
             raise Failure("rate_limited", "GitHub rate limit reached.")
         if response.status_code in (401, 403, 404):
-            raise Failure("access_denied", "Check GitHub repository and token permissions.")
+            raise Failure("access_denied", "Check GitHub authorization and repository permissions.")
         if response.status_code == 409:
             raise Failure("missing_base_commit", "Select a repository with a base commit.")
         if response.status_code in (301, 302, 307, 308):
@@ -116,7 +111,6 @@ class GitHub:
         slug = _slug(url)
         if branch is not None:
             _branch(branch)
-        self.request("/user")
         info = self.request(f"/repos/{slug}")
         if (
             info.get("archived")
@@ -126,6 +120,10 @@ class GitHub:
             raise Failure("access_denied", "Select a writable repository.")
         if info["full_name"].lower() != slug.lower():
             raise Failure("repo_changed", "Confirm the new repository name before connecting.")
+        return self.verify_branch(info, branch)
+
+    def verify_branch(self, info, branch):
+        slug = _slug("https://github.com/" + info["full_name"])
         branch = branch or info.get("default_branch")
         if not branch:
             raise Failure("missing_base_commit", "Create the first commit before connecting.")
@@ -201,7 +199,6 @@ class GitHub:
             job["commit_sha"]
         ):
             raise Failure("unsafe_change", "Incomplete publication evidence.")
-        draft = job["test_result"] == "failed"
 
         def verified(pr):
             head = pr.get("head") or {}
@@ -213,13 +210,13 @@ class GitHub:
                 or (head.get("repo") or {}).get("id") != repo.github_repo_id
                 or base.get("ref") != repo.base_branch
                 or (base.get("repo") or {}).get("id") != repo.github_repo_id
-                or pr.get("draft") is not draft
+                or pr.get("draft") is not True
                 or not re.fullmatch(
                     re.escape(repo.repository_url) + r"/pull/[1-9][0-9]*", pr.get("html_url", "")
                 )
             ):
                 raise Failure("repo_changed", "PR does not match this verified change.")
-            return Publication(job["commit_sha"], pr["html_url"], draft)
+            return Publication(job["commit_sha"], pr["html_url"], draft=True)
 
         for attempt in range(2):
             pulls = self.request(f"{path}/pulls", params=params)
@@ -242,7 +239,7 @@ class GitHub:
                         "head": branch,
                         "base": repo.base_branch,
                         "body": body,
-                        "draft": draft,
+                        "draft": True,
                     },
                 )
                 return verified(pr)

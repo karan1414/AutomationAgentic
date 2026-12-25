@@ -1,7 +1,6 @@
 """AutomationAgentic HTTP API. All records are scoped to the verified application owner."""
 
 import logging
-from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
@@ -16,20 +15,39 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from packages.core import Failure, Repo, Vault
+from packages.core import Failure, Vault
+from packages.core.demo import DemoRepository
 from packages.core.profiles import profiles
+from packages.github import GitHub
+from packages.github.token import verify_token
 from packages.store import Store
 
-from .inputs import SECRET, Analysis, Approval, Credentials, Generation, Project
+from .auth import BrowserAuth
+from .github import InstallationFlow
+from .inputs import (
+    SECRET,
+    Analysis,
+    Approval,
+    Credentials,
+    Generation,
+    GitHubToken,
+    Installation,
+    Project,
+)
 from .security import Settings
 
 log = logging.getLogger(__name__)
 Key = Annotated[UUID, Header(alias="Idempotency-Key")]
 Version = Annotated[int, RouteParam(ge=1)]
+GitHubId = Annotated[int, RouteParam(gt=0, le=2**53 - 1)]
+Page = Annotated[int, Query(gt=0)]
 Cursor = Annotated[str | None, Query(min_length=1, max_length=1024)]
 ERRORS = {
-    "unauthenticated": (401, "Sign in with a valid application token."),
-    "access_denied": (403, "Check your GitHub token and repository permissions."),
+    "unauthenticated": (401, "Sign in with GitHub."),
+    "csrf_invalid": (403, "Refresh the page and retry."),
+    "access_denied": (403, "Reconnect GitHub and check the selected repository permissions."),
+    "github_unavailable": (503, "GitHub App connections are not configured."),
+    "connection_conflict": (409, "Wait for active jobs to finish, refresh the project and retry."),
     "not_found": (404, "Record not found."),
     "project_exists": (409, "This repository and branch are already connected."),
     "approval_required": (409, "Approve the project framework first."),
@@ -52,6 +70,15 @@ def _error(request: Request, code: str):
     if code not in ERRORS:
         code = "internal_error"
     status, message = ERRORS[code]
+    if code in {"csrf_invalid", "access_denied", "rate_limited", "connection_conflict"}:
+        log.warning("Request %s blocked: %s", request.state.request_id, code)
+    if code == "access_denied" and request.scope["path"].endswith("/github-token"):
+        message = (
+            "Check token expiry and repository selection. Grant Contents and Pull requests "
+            "read and write access, then save again."
+        )
+    if code == "access_denied" and request.scope["path"] == "/api/v1/github/webhook":
+        message = "Invalid webhook signature."
     return JSONResponse(
         {"code": code, "message": message, "request_id": request.state.request_id},
         status_code=status,
@@ -66,22 +93,29 @@ def _digest(settings, body):
     return settings.digest(body.model_dump(exclude_unset=True))
 
 
-def _verify_default(url, branch, token):
-    from packages.github import verify_repo
-
-    return verify_repo(url, branch, token)
-
-
 def create_app(
     settings: Settings | None = None,
     *,
     vault: Vault | None = None,
-    verify_repo: Callable[[str, str | None, str], Repo] | None = None,
+    github_app=None,
     store: Store | None = None,
+    oauth_transport=None,
 ):
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
-    verify = verify_repo or _verify_default
+
+    @lru_cache
+    def github():
+        if settings.local_demo:
+            return DemoRepository()
+        if not settings.github_app_enabled:
+            raise Failure("github_unavailable", "GitHub App connections are disabled.")
+        if github_app is not None:
+            return github_app
+        from packages.github.app import GitHubApp
+
+        return GitHubApp(store)
+
     app = FastAPI(title="AutomationAgentic", redirect_slashes=False)
 
     @lru_cache
@@ -116,6 +150,7 @@ def create_app(
             log.error("Request %s failed: %s", request.state.request_id, type(exc).__name__)
             response = _error(request, "internal_error")
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Request-Id"] = request.state.request_id
         return response
 
@@ -137,11 +172,26 @@ def create_app(
     async def http_error(request, exc):
         return _error(request, "not_found" if exc.status_code == 404 else "invalid_input")
 
-    def owner(authorization: Annotated[str | None, Header()] = None):
-        return settings.owner(authorization)
-
-    Owner = Annotated[str, Depends(owner)]
+    auth = BrowserAuth(settings, store, oauth_transport)
+    Owner = Annotated[str, Depends(auth.owner)]
     router = APIRouter(prefix="/api/v1")
+    auth.register(router)
+    flow = InstallationFlow(auth, github)
+    router.post("/github/install")(flow.install)
+    router.get("/github/setup")(flow.setup)
+    router.post("/github/webhook", status_code=204)(flow.webhook)
+
+    @router.get("/github/installations")
+    def installations(user: Owner, page: Page = 1):
+        return github().installations(user, page)
+
+    @router.get("/github/installations/{installation_id}/repositories")
+    def repositories(user: Owner, installation_id: GitHubId, page: Page = 1):
+        return github().repositories(user, installation_id, page)
+
+    @router.get("/github/installations/{installation_id}/repositories/{github_repo_id}/branches")
+    def branches(user: Owner, installation_id: GitHubId, github_repo_id: GitHubId, page: Page = 1):
+        return github().branches(user, installation_id, github_repo_id, page)
 
     def page(user, collection, rows):
         result = {"items": _public(rows[:25])}
@@ -151,7 +201,11 @@ def create_app(
 
     @app.get("/healthz", include_in_schema=False)
     def health():
-        if not settings.database_url or not settings.jwt_secret or not settings.hmac_key:
+        if (
+            not settings.database_url
+            or not settings.hmac_key
+            or (settings.bearer_enabled and not settings.jwt_secret)
+        ):
             raise Failure("unavailable", "Configure the application.")
         with store.connect() as conn:
             conn.execute("SELECT id FROM projects LIMIT 0")
@@ -175,7 +229,9 @@ def create_app(
         if replay:
             return _public(store.project(user, replay))
         body.check(settings.staging_hosts)
-        repo = verify(body.repository_url, body.base_branch, body.credentials.github_token)
+        repo = github().verify(user, body.installation_id, body.github_repo_id, body.base_branch)
+        if repo.github_repo_id != body.github_repo_id:
+            raise Failure("access_denied", "Repository identity changed.")
         ref = secrets().put(body.credentials.model_dump(exclude_none=True))
         try:
             project_id, created = store.create_project(
@@ -195,19 +251,82 @@ def create_app(
     def get_project(project_id: UUID, user: Owner):
         return _public(store.project(user, project_id))
 
-    @router.put("/projects/{project_id}/credentials", status_code=204)
-    def replace_credentials(project_id: UUID, body: Credentials, user: Owner):
-        project = store.project(user, project_id)
-        repo = verify(project["repository_url"], project["base_branch"], body.github_token)
-        ref = secrets().put(body.model_dump(exclude_none=True))
+    def replace_secrets(user, project_id, repo, previous, values, installation_id=None):
+        ref = secrets().put(values)
         try:
-            old_ref = store.rotate(user, project_id, repo, ref)
+            if installation_id is not None:
+                old_ref = store.reconnect(user, project_id, installation_id, repo, ref, previous)
+            else:
+                old_ref = store.rotate(user, project_id, repo, ref, previous)
         except psycopg.OperationalError:
+            # Lost commit acknowledgement: the new reference may already be live.
             raise
         except Exception:
             discard(ref)
             raise
         discard(old_ref)
+
+    @router.put("/projects/{project_id}/installation")
+    def reconnect(project_id: UUID, body: Installation, user: Owner):
+        project = store.project(user, project_id)
+        previous = store.project_secret_ref(user, project_id)
+        repo = github().verify(
+            user, body.installation_id, project["github_repo_id"], project["base_branch"]
+        )
+        # Copy staging data, never a legacy personal token, into the replacement entry.
+        values = secrets().get(previous)
+        staging = {key: values[key] for key in Credentials.model_fields if key in values}
+        replace_secrets(user, project_id, repo, previous, staging, body.installation_id)
+        log.info("Project %s reconnected to GitHub.", project_id)
+        return _public(store.project(user, project_id))
+
+    @router.put("/projects/{project_id}/github-token", status_code=204)
+    def save_github_token(project_id: UUID, body: GitHubToken, user: Owner):
+        if not settings.local_demo:
+            raise Failure("not_found", "Local token connections are disabled.")
+        project = store.project(user, project_id)
+        previous = store.project_secret_ref(user, project_id)
+        with GitHub(body.github_token) as gh:
+            repo = verify_token(gh, project)
+        values = secrets().get(previous)
+        values["github_token"] = body.github_token
+        replace_secrets(user, project_id, repo, previous, values)
+
+    @router.get("/projects/{project_id}/github-token")
+    def github_token_status(project_id: UUID, user: Owner):
+        if not settings.local_demo:
+            raise Failure("not_found", "Local token connections are disabled.")
+        project = store.project(user, project_id)
+        token = secrets().get(store.project_secret_ref(user, project_id)).get("github_token")
+        if not token:
+            return {"status": "not_connected"}
+        try:
+            with GitHub(token) as gh:
+                verify_token(gh, project)
+        except Failure as exc:
+            if exc.code in {"access_denied", "repo_changed", "missing_base_commit"}:
+                return {"status": "reconnect_required"}
+            raise
+        return {"status": "connected"}
+
+    @router.put("/projects/{project_id}/credentials", status_code=204)
+    def replace_credentials(project_id: UUID, body: Credentials, user: Owner):
+        project = store.project(user, project_id)
+        if not project["github_connected"]:
+            raise Failure("access_denied", "Reconnect the GitHub App first.")
+        previous = store.project_secret_ref(user, project_id)
+        values = body.model_dump(exclude_none=True)
+        if settings.local_demo:
+            from packages.core import Repo
+            repo = Repo(project["github_repo_id"], project["repository_url"], project["base_branch"])
+            token = secrets().get(previous).get("github_token")
+            if token:
+                values["github_token"] = token
+        else:
+            repo = github().verify(
+                user, project["installation_id"], project["github_repo_id"], project["base_branch"]
+            )
+        replace_secrets(user, project_id, repo, previous, values)
 
     @router.get("/projects/{project_id}/frameworks/{version}")
     def framework(project_id: UUID, version: Version, user: Owner):

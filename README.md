@@ -8,11 +8,22 @@ Requires Docker with Compose v2, Make and Python 3 on a trusted development mach
 
 1. Run `make init` in this directory. It creates a private `.env` once. Keep the credentials and vault key it generates; replacing them can break access to existing data.
 2. Edit `.env` for live use. Set `STAGING_HOSTS` to comma-separated exact hostnames (not URLs), `HERMES_MODEL` to your provider's model ID, and `HERMES_API_KEY` to that provider's key. Change `HERMES_BASE_URL` if needed. Use an HTTPS Chat Completions-compatible endpoint and a model that returns structured JSON. Without these values you can sign in, but cannot complete live onboarding and generation.
-3. Run `make up`, then `make token OWNER=local`. Paste the one-hour **application token** into [the local workspace](http://127.0.0.1:3030). Reuse the same owner name when renewing. The browser forgets the token on refresh or sign-out. The GitHub token is separate.
-4. Connect an authorised GitHub.com repository. Use a fine-grained user token for that repository with Contents and Pull requests read/write. Start with a designated test repository, a branch with at least one commit and a low-privilege staging account. Check what CI will execute on new branches. Read access does not guarantee permission to publish.
-5. Review the proposed rules and any scan exclusions. Edit and approve once. Submit a test case with an explicit outcome or upload a UTF-8 feature. Review the job status and PR link. A new analysis creates a draft and leaves existing approval active until replaced.
+3. For a shared local demo without sign-in, set `LOCAL_DEMO=1` and keep `PUBLIC_ORIGIN=http://127.0.0.1:3030`. Prepare a snapshot with `python3 infra/demo.py /path/to/trusted/checkout NUMERIC_GITHUB_REPO_ID`. Only committed files from the current branch are included. Use a trusted repository without tracked secrets. Do not publish the demo port or use a tunnel: anyone with access shares this workspace and can launch model and browser jobs.
+4. Run `make up` and open [Projects](http://127.0.0.1:3030). Select **New project**, enter a project name, approved staging URL and optional test account, then **Connect and analyse**. For live repository access without app login, open **GitHub repository access** on the project, paste a repository-scoped token with Contents and Pull requests read/write, and click **Save GitHub access**. Tokens are encrypted, survive restarts, and are never returned to the browser. Saving access preserves your staging credentials; replacing staging credentials preserves repository access. Without a saved token the local snapshot flow remains available. Hosted deployments can instead [configure GitHub sign-in and repository access](docs/github-setup.md).
+5. After connecting a token, click **Analyse repository** to review the latest base-branch code. Review the proposed rules and any scan exclusions. Edit and approve once. Submit a test case with an explicit outcome or upload a UTF-8 feature. Review the job status and PR link. A new analysis creates a draft and leaves existing approval active until replaced.
 
 Example input: **Sign in using the staging account. Verify that the Dashboard heading appears.** Do not put credentials in test requests or rules.
+
+
+### Generated-test restrictions
+
+Framework analysis and generation share the same execution policy: missing credentials must
+raise a clear error, never skip a test. Focused/expected-failure modifiers, check-suppression
+directives, and error-catching handlers are rejected. Existing assertions must remain intact.
+Conflicting repository conventions should be flagged rather than adopted. Validation errors
+identify the source file and line, show a redacted snippet and explain the correction.
+Comments and string literals mentioning a prohibited test modifier are not executable code.
+Approved framework versions remain immutable; approve a corrected new version for future runs.
 
 ## What runs
 
@@ -25,7 +36,7 @@ Example input: **Sign in using the staging account. Verify that the Dashboard he
 
 - GitHub.com, root npm Playwright Test suites, TypeScript, Chromium, and new suites in repositories without package metadata. Existing projects need a working root package-lock.json. Monorepos, custom build steps, other languages and Selenium/Robot runners are not included.
 - The managed browser targets one public HTTPS staging origin on port 443. External SSO, private network hosts, CAPTCHAs and flows requiring 2FA or third-party sites may block inspection. Inspection currently supports navigation, fill, submit, click and verification. The repository archive limit is 100 MiB and 50,000 entries, without links. The inventory scans tracked paths but sends bounded excerpts to the configured model.
-- The runner checks literal locators and common unsafe edits, runs relevant checks and allows at most two repairs. A reproducible assertion failure can produce a draft PR. These checks cannot prove the generated test faithfully covers every intention. Human review and trusted CI remain essential.
+- The runner checks literal locators and common unsafe edits, runs relevant checks and allows at most two repairs. All generated PRs start as drafts, whether the checks pass or an assertion fails reproducibly. The job and PR show the actual test result. These checks cannot prove the generated test faithfully covers every intention. Human review and trusted CI remain essential.
 - Use only with approved repositories, staging data and model providers. Generated code and existing tests can see the test account. Docker socket access gives the trusted worker and dispatcher substantial host privileges. This local MVP is not a hardened public multi-tenant service. See the [operations guide](docs/operations.md).
 
 ## Verification

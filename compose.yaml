@@ -7,6 +7,12 @@ x-runtime: &runtime
     redis: {condition: service_healthy}
 x-db: &db
   DATABASE_URL: postgresql://automation_app:${DB_APP_PASSWORD:?run make init}@db:5432/automation
+x-github: &github
+  LOCAL_DEMO: ${LOCAL_DEMO:-0}
+  GITHUB_APP_ENABLED: ${GITHUB_APP_ENABLED:-0}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GITHUB_ALLOWED_USER_IDS: ${GITHUB_ALLOWED_USER_IDS:-}
 x-jobs: &jobs
   <<: *db
   REDIS_URL: redis://redis:6379/0
@@ -21,6 +27,7 @@ services:
       POSTGRES_DB: automation
     volumes:
       - data:/var/lib/postgresql/data
+      - ./database:/opt/aa-database:ro
       - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./infra/init-db.sh:/docker-entrypoint-initdb.d/02-access.sh:ro
     healthcheck:
@@ -40,14 +47,25 @@ services:
     <<: *runtime
     build: {context: ., dockerfile: infra/Dockerfile}
     environment:
-      <<: *db
+      <<: [*db, *github]
       VAULT_DIR: /vault
       VAULT_KEY: ${VAULT_KEY:?run make init}
       JWT_SECRET: ${JWT_SECRET:?run make init}
       HMAC_KEY: ${HMAC_KEY:?run make init}
       MCP_SERVERS: ${MCP_SERVERS:-}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:3030}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      ALLOW_LOCAL_BEARER: ${ALLOW_LOCAL_BEARER:-false}
+      MAX_ACTIVE_JOBS: ${MAX_ACTIVE_JOBS:-2}
+      JOBS_PER_MINUTE: ${JOBS_PER_MINUTE:-6}
+      DAILY_JOB_UNITS: ${DAILY_JOB_UNITS:-100}
+      ANALYSIS_UNITS: ${ANALYSIS_UNITS:-1}
+      GENERATION_UNITS: ${GENERATION_UNITS:-10}
       STAGING_HOSTS: ${STAGING_HOSTS:-}
-    volumes: [vault:/vault]
+    volumes:
+      - vault:/vault
+      - ./.local/demo:/run/aa-demo:ro
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
       interval: 5s
@@ -66,7 +84,8 @@ services:
     command: ["celery","-A","apps.worker.main:app","worker","--loglevel=INFO","--concurrency=2"]
     stop_grace_period: 60s
     environment:
-      <<: *jobs
+      <<: [*jobs, *github]
+      GITHUB_PRIVATE_KEY_FILE: /run/aa-github/app.pem
       VAULT_KEY: ${VAULT_KEY}
       VAULT_DIR: /vault
       HERMES_API_KEY: ${HERMES_API_KEY:-}
@@ -75,6 +94,8 @@ services:
       HERMES_BASE_URL: ${HERMES_BASE_URL:-https://api.openai.com/v1}
     volumes:
       - vault:/vault:ro
+      - ./.local/demo:/run/aa-demo:ro
+      - ${GITHUB_KEY_DIR:-./.local/github}:/run/aa-github:ro
       - /var/run/docker.sock:/var/run/docker.sock
   dispatcher:
     <<: *runtime

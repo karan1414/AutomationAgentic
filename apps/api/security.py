@@ -3,9 +3,11 @@
 import hmac
 import json
 import os
+import re
 from base64 import b64decode, urlsafe_b64encode
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import jwt
@@ -21,6 +23,49 @@ class Settings:
     staging_hosts: tuple[str, ...]
     jwt_issuer: str = "automation"
     jwt_audience: str = "automation-web"
+    public_origin: str = "http://127.0.0.1:3030"
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_allowed_user_ids: frozenset[int] = frozenset()
+    allow_local_bearer: bool = False
+    github_app_enabled: bool = False
+    github_app_slug: str = ""
+    github_webhook_secret: str = ""
+    local_demo: bool = False
+
+    def __post_init__(self):
+        if self.local_demo and not self.loopback:
+            raise ValueError("LOCAL_DEMO requires a loopback PUBLIC_ORIGIN.")
+        # This is operator configuration, not an incoming Host/Forwarded header.
+        origin = urlsplit(self.public_origin)
+        if (
+            not re.fullmatch(r"https?://(?:[a-zA-Z0-9.-]+|\[::1\])(?::[0-9]+)?", self.public_origin)
+            or not origin.hostname
+            or origin.port == 0
+            or (not self.secure and not self.loopback)
+        ):
+            raise ValueError("PUBLIC_ORIGIN must be an HTTPS origin or HTTP loopback origin.")
+
+    @property
+    def secure(self):
+        return self.public_origin.startswith("https://")
+
+    @property
+    def loopback(self):
+        return urlsplit(self.public_origin).hostname in {"localhost", "127.0.0.1", "::1"}
+
+    @property
+    def bearer_enabled(self):
+        return self.allow_local_bearer and self.loopback and self.jwt_issuer != "github"
+
+    @property
+    def oauth_enabled(self):
+        return bool(
+            self.github_client_id
+            and self.github_client_secret
+            and self.github_allowed_user_ids
+            and self.hmac_key
+        )
 
     @classmethod
     def from_env(cls):
@@ -33,9 +78,22 @@ class Settings:
             ),
             os.getenv("JWT_ISSUER", "automation"),
             os.getenv("JWT_AUDIENCE", "automation-web"),
+            os.getenv("PUBLIC_ORIGIN", "http://127.0.0.1:3030").rstrip("/"),
+            os.getenv("GITHUB_CLIENT_ID", "").strip(),
+            os.getenv("GITHUB_CLIENT_SECRET", "").strip(),
+            frozenset(
+                int(i) for i in os.getenv("GITHUB_ALLOWED_USER_IDS", "").split(",") if i.strip()
+            ),
+            os.getenv("ALLOW_LOCAL_BEARER") == "1",
+            os.getenv("GITHUB_APP_ENABLED") == "1",
+            os.getenv("GITHUB_APP_SLUG", "").strip(),
+            os.getenv("GITHUB_WEBHOOK_SECRET", ""),
+            local_demo=os.getenv("LOCAL_DEMO") == "1",
         )
 
     def owner(self, authorization: str | None):
+        if not self.bearer_enabled:
+            raise Failure("unauthenticated", "Sign in with GitHub.")
         if not self.jwt_secret or not self.hmac_key or not self.database_url:
             raise Failure("unavailable", "App configuration is incomplete.")
         scheme, _, token = (authorization or "").partition(" ")

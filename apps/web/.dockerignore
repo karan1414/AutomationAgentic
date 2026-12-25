@@ -4,3 +4,8 @@ node_modules
 *.tsbuildinfo
 test-results
 playwright-report
+
+**/*.pem
+**/*.key
+**/*.token
+.local

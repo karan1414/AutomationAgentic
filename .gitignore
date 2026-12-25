@@ -13,3 +13,6 @@ playwright-report/
 test-results/
 .DS_Store
 apps/web/next-env.d.ts
+*.pem
+*.key
+*.token

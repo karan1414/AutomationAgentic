@@ -36,6 +36,9 @@ jobs:
       - run: docker pull python:3.12-slim && docker pull mcr.microsoft.com/playwright:v1.56.1-noble
       - run: docker build -f infra/agent.Dockerfile -t aa-agent:local .
       - run: make check
+      - run: sh infra/check-migrations.sh
+      - run: npm ci --prefix apps/web
+      - run: make check-session
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 12

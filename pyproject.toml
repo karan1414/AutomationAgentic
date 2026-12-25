@@ -3,9 +3,21 @@ name = "automation-agentic"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
- "fastapi", "uvicorn[standard]", "psycopg[binary,pool]", "pyjwt[crypto]",
- "cryptography", "celery[redis]", "httpx", "pydantic>=2", "pyyaml",
- "gherkin-official", "mcp", "httpx2", "docker"
+ "fastapi",
+ "uvicorn[standard]",
+ "psycopg[binary,pool]",
+ "pyjwt[crypto]",
+ "cryptography",
+ "celery[redis]",
+ "httpx",
+ "pydantic>=2",
+ "pyyaml",
+ "gherkin-official",
+ "mcp",
+ "httpx2",
+ "docker",
+ "tree-sitter>=0.27.0",
+ "tree-sitter-typescript>=0.23.2",
 ]
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "ruff", "jsonschema[format]"]

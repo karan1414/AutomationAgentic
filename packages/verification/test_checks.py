@@ -64,3 +64,64 @@ def test_counts_and_failing_assertion():
     assert run("passed", 0) == "pass"
     assert run("passed", 1) != "pass"
     assert evaluate({}, ["missing"], 0)[0] != "pass"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "// Never use test.skip\n",
+        "/* Avoid test.only and .catch() here */\n",
+        'const note = "test.skip and .catch()";\n',
+        "const note = `test.skip`;\n",
+        "const expression = /test.skip/;\n",
+        "if (!process.env.TEST_USERNAME || !process.env.TEST_PASSWORD) throw new Error('Missing credentials');\n",
+    ],
+)
+def test_comments_literals_and_missing_credential_errors_are_allowed(tmp_path, prefix):
+    validate(Snapshot(tmp_path, "a" * 40), patch(prefix + ASSERT), EVIDENCE)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "test.skip(!process.env.TEST_USERNAME, 'Missing credentials');",
+        "test.only('name', () => {});",
+        "test.fail();",
+        "test.fixme();",
+        "// @ts-ignore",
+        "/* eslint-disable */",
+        "Promise.resolve().catch(error => { throw error; });",
+        "const text = `prefix ${test.skip()}`;",
+        "test /* note */ . skip();",
+    ],
+)
+def test_rejections_name_the_exact_source_line(tmp_path, statement):
+    source = "// UTF-8: café 🔍\n\n" + statement + "\n" + ASSERT
+    with pytest.raises(Failure) as error:
+        validate(Snapshot(tmp_path, "a" * 40), patch(source), EVIDENCE)
+    summary = error.value.summary
+    assert error.value.code == "unsafe_change"
+    assert f"File: {SPEC}" in summary and "Line: 3" in summary
+    assert statement in summary and "Correction:" in summary
+
+
+def test_diagnostic_redacts_secrets_and_survives_worker_filter(tmp_path):
+    from packages.core.safety import check_text
+
+    secret = "private-value-781"
+    with pytest.raises(Failure) as error:
+        validate(
+            Snapshot(tmp_path, "a" * 40),
+            patch(f"// note\nconst password = '{secret}';\n" + ASSERT),
+            EVIDENCE,
+            [secret],
+        )
+    assert secret not in error.value.summary and "REDACTED" in error.value.summary
+    assert "Line: 2" in error.value.summary
+    check_text(error.value.summary, [secret])
+
+
+def test_removed_assertion_reports_original_line(tmp_path):
+    with pytest.raises(Failure) as error:
+        preserve_assertions("// header\n" + ASSERT, "", SPEC)
+    assert "Original line: 2" in error.value.summary and ASSERT in error.value.summary

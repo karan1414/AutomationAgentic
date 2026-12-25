@@ -159,3 +159,24 @@ def test_real_mcp(monkeypatch, ambiguous):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_empty_snapshot_waits_for_render_before_planning(monkeypatch):
+    from packages.generation import browser
+
+    url = "https://example.org/login"
+    trees = iter(["\n", '- heading "Login"'])
+
+    async def call(session, tool, **arguments):
+        if tool == "browser_navigate":
+            return ""
+        assert tool == "browser_snapshot"
+        return f"- Page URL: {url}\n```yaml\n{next(trees)}\n```"
+
+    monkeypatch.setattr(browser, "call", call)
+    model = Scripted([{"operation": "blocked", "reason": "No account"}])
+    with pytest.raises(Failure, match="No account"):
+        asyncio.run(browser.explore(None, model, url, {}, {}, ""))
+    assert len(model.prompts) == 1
+    payload = json.loads(model.prompts[0].split("\nInput: ")[1])
+    assert payload["tree"].strip() == '- heading "Login"'

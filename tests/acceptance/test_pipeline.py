@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 from contextlib import contextmanager
+from dataclasses import replace
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -16,11 +18,12 @@ from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
 from apps.api.tests import test_api
-from apps.api.tests.test_api import API, SAMPLE, headers, settings
+from apps.api.tests.test_api import API, SAMPLE, settings
 from apps.worker.flow import process
 from packages.core import Report
 from packages.generation import Agent
-from packages.github import GitHub
+from packages.github.app import GitHubApp, InstallationRepository
+from packages.github.test_app import USER_ID, RemoteApp
 from packages.github.test_github import COMMIT, REPO, SOURCE, SPEC, FakeRemote
 from packages.hermes import Hermes
 from packages.runtime.vault import FileVault
@@ -134,7 +137,11 @@ class ScriptedRunner:
 def exercise(store, tmp_path, existing, kind, decision, monkeypatch):
     remote = FixtureRemote(make_repo(tmp_path / "source", existing))
     vault = FileVault(tmp_path / "vault", Fernet.generate_key())
-    with GitHub("synthetic", httpx.MockTransport(remote)) as github, login_site() as url:
+    provider = RemoteApp(remote)
+    provider.configure(tmp_path, monkeypatch)
+    monkeypatch.setenv("VAULT_KEY", Fernet.generate_key().decode())
+    access = GitHubApp(store, transport=provider.transport)
+    with login_site() as url:
         live = decision in ("live", "defect")
         if live:
             # Serve the same local page inside the isolated browser runner. The injected
@@ -183,38 +190,59 @@ def exercise(store, tmp_path, existing, kind, decision, monkeypatch):
 
         @contextmanager
         def deps(project):
-            assert vault.get(project["secret_ref"])["github_token"] == "synthetic"
+            assert vault.get(project["secret_ref"]) == CREDS
             agent = Agent({**project, "staging_url": url}, CREDS, model=Model(existing))
             runner = (
                 Runner({"staging_url": "http://127.0.0.1:8181"}, CREDS)
                 if live
                 else ScriptedRunner(decision)
             )
-            yield github, agent, runner, (PASSWORD, "synthetic")
+            yield InstallationRepository(access, project), agent, runner, (PASSWORD,)
 
-        app = create_app(
-            settings(store.dsn), vault=vault, verify_repo=lambda u, b, t: github.verify(u, b)
+        origin = "https://workspace.example.org"
+        config = replace(
+            settings(store.dsn),
+            public_origin=origin,
+            github_client_id="fixture",
+            github_client_secret="fixture",
+            github_allowed_user_ids=frozenset({USER_ID}),
+            allow_local_bearer=False,
         )
-        with TestClient(app) as api:
-            api.headers.update(headers())
+        app = create_app(config, vault=vault, github_app=access, oauth_transport=provider.transport)
+        with TestClient(app, base_url=origin, follow_redirects=False) as api:
+            start = api.get("/api/v1/auth/github/start")
+            state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+            callback = api.get(
+                "/api/v1/auth/github/callback", params={"code": "fixture", "state": state}
+            )
+            assert callback.headers["location"] == origin + "/"
+            session = api.get("/api/v1/auth/session").json()
+            api.headers.update(
+                {
+                    "Origin": origin,
+                    "X-CSRF-Token": session["csrf_token"],
+                    "Idempotency-Key": str(uuid4()),
+                }
+            )
             result = api.post(
                 API,
                 json={
                     **SAMPLE,
-                    "repository_url": REPO.repository_url,
-                    "credentials": {**CREDS, "github_token": "synthetic"},
+                    "github_repo_id": REPO.github_repo_id,
+                    "installation_id": 1,
+                    "credentials": CREDS,
                 },
             )
             assert result.status_code == 201, result.text
             path = API + "/" + result.json()["id"]
             jobs = path + "/jobs"
-            job = api.post(jobs, headers=headers(), json={"kind": "analysis"}).json()
+            job = api.post(jobs, json={"kind": "analysis"}).json()
             process(job["id"], store, deps)
             assert api.get(jobs + "/" + job["id"]).json()["status"] == "succeeded"
             assert api.put(
                 path + "/frameworks/1/approval", json={"rules": "Approved: reuse page objects."}
             ).is_success
-            h = headers(key=uuid4())
+            h = {"Idempotency-Key": str(uuid4())}
             payload = {
                 "kind": "generation",
                 "input_type": kind,
@@ -234,10 +262,15 @@ def exercise(store, tmp_path, existing, kind, decision, monkeypatch):
             }.get(decision, "succeeded")
             assert result["status"] == expected, result
             if expected in ("failed", "blocked"):
+                assert provider.scopes == [{"contents": "read"}] * 2
                 assert not remote.writes
                 assert result["repairs"] == (2 if decision == "repair" else 0)
                 return
-            assert remote.pr["draft"] == (decision in ("draft", "defect"))
+            assert provider.scopes == [{"contents": "read"}] * 2 + [
+                {"contents": "write", "pull_requests": "write"}
+            ]
+            assert remote.pr["draft"] is True
+            assert result["test_result"] == ("passed" if expected == "succeeded" else "failed")
             assert len(remote.writes) == 4 and ("package-lock.json" in remote.files) != existing
             assert ("new LoginPage(page)" in remote.files[SPEC]) == existing
             assert PASSWORD not in str(remote.files) + str(result) + str(remote.pr)

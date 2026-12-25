@@ -4,6 +4,7 @@ export default {
   output: 'standalone',
   poweredByHeader: false,
   devIndicators: false,
+  logging: { incomingRequests: { ignore: [/^\/api\/v1\//] } },
   async rewrites() {
     return [{ source: '/api/v1/:path*', destination: origin + '/api/v1/:path*' }];
   },

@@ -50,11 +50,11 @@ Analysis follows **pending → checkout → analyse**. Generation follows **pend
 
 ## Publication and recovery
 
-Use branch `automation/<job UUID>` and a job marker in the PR body. Before side effects, serialise publication by job, verify the live lease, target repository, branch and patch digest. Use a trusted clean checkout, never the test runner's working tree. Save the intended commit SHA and test result before pushing. Push without force. On retry, check the remote ref and search PRs in **all** states for the exact head, base, marker and commit. Reuse a matching PR even after a lost response; do not reopen a closed one. If only the matching branch exists, create its missing PR. Stop on divergent refs. If no push occurred and the prepared commit is lost, reverify a rebuilt patch before publishing. Reconcile ambiguous GitHub responses rather than blindly creating again.
+Always request a draft PR, regardless of test result. Never fall back to a regular PR. Verify draft status on creation and recovery. Use branch `automation/<job UUID>` and a job marker in the PR body. Before side effects, serialise publication by job, verify the live lease, target repository, branch and patch digest. Use a trusted clean checkout, never the test runner's working tree. Save the intended commit SHA and test result before pushing. Push without force. On retry, check the remote ref and search PRs in **all** states for the exact head, base, marker and commit. Reuse a matching PR even after a lost response; do not reopen a closed one. If only the matching branch exists, create its missing PR. Stop on divergent refs. If no push occurred and the prepared commit is lost, reverify a rebuilt patch before publishing. Reconcile ambiguous GitHub responses rather than blindly creating again.
 
 | Terminal status | Required outcome |
 |---|---|
-| succeeded | Analysis: saved proposal. Generation: running checks passed, matching commit and non-draft PR recorded. |
+| succeeded | Analysis: saved proposal. Generation: checks passed, matching commit and draft PR recorded. |
 | draft_pr | Generation only. Safe failing test, redacted failure explanation, failed result and draft PR. If draft creation is unavailable, report publication_failed instead of opening a regular PR. |
 | blocked | Action needed: needs_input, access_denied, repo_changed, locator_unverified or unsafe_change. Give a precise remedy. |
 | failed | Unrecoverable or exhausted failure: mcp_unavailable, timeout, verification_failed, publication_failed or internal_error. Report last known stage and safe cause. |

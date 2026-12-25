@@ -10,3 +10,7 @@
 apps/web
 .pytest_cache
 .ruff_cache
+
+**/*.pem
+**/*.key
+**/*.token

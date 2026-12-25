@@ -13,8 +13,13 @@ from psycopg.types.json import Jsonb
 
 from packages.core import Failure, Repo
 
+from .auth import AuthStore
+from .github import GitHubStore
+from .limits import check_job_limits
+
 PROJECTS = """
 SELECT p.id, p.name, p.repository_url, p.base_branch, p.staging_url,
+       p.github_repo_id, p.installation_id, p.github_connected,
        p.provider, p.language, p.mcp_config, p.created_at,
        v.latest_version, v.active_version
 FROM projects p LEFT JOIN project_versions v ON p.id = v.project_id
@@ -52,6 +57,20 @@ def _owner_row(conn, owner, project_id, *, lock=False):
     )
 
 
+def _check_replacement(conn, row, repo, previous_ref):
+    if (
+        row["github_repo_id"] != repo.github_repo_id
+        or row["base_branch"] != repo.base_branch
+        or row["repository_url"].lower() != repo.repository_url.lower()
+    ):
+        raise Failure("access_denied", "Repository identity changed.")
+    if row["secret_ref"] != previous_ref or conn.execute(
+        "SELECT FROM jobs WHERE project_id=%s AND finished_at IS NULL LIMIT 1",
+        (row["id"],),
+    ).rowcount:
+        raise Failure("connection_conflict", "Wait for active jobs and reload the project.")
+
+
 def _page(conn, statement, params, cursor: tuple[datetime, UUID] | None):
     if cursor:
         statement += " AND (p.created_at, p.id) < (%s, %s)"
@@ -79,7 +98,7 @@ def _fenced(conn, job, assignments, params):
     return result
 
 
-class Store:
+class Store(AuthStore, GitHubStore):
     def __init__(self, dsn: str):
         self.dsn = dsn
 
@@ -113,8 +132,9 @@ class Store:
             row = conn.execute(
                 """
                 INSERT INTO projects (owner_id, name, github_repo_id, repository_url, base_branch,
-                    staging_url, provider, language, mcp_config, secret_ref, create_key, create_digest)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    staging_url, provider, language, mcp_config, secret_ref, create_key, create_digest,
+                    installation_id, github_connected)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT DO NOTHING RETURNING id
             """,
                 (
@@ -130,6 +150,8 @@ class Store:
                     ref,
                     key,
                     digest,
+                    data["installation_id"],
+                    True,
                 ),
             ).fetchone()
             if row:
@@ -142,15 +164,34 @@ class Store:
                 return same_request(winner, digest), False
             raise Failure("project_exists", "This repository and branch are already connected.")
 
-    def rotate(self, owner, project_id, repo: Repo, ref):
+    def project_secret_ref(self, owner, project_id) -> str:
+        with self.connect() as conn:
+            return _owner_row(conn, owner, project_id)["secret_ref"]
+
+    def rotate(self, owner, project_id, repo: Repo, ref, previous_ref):
         with self.connect() as conn:
             row = _owner_row(conn, owner, project_id, lock=True)
-            if (
-                row["github_repo_id"] != repo.github_repo_id
-                or row["base_branch"] != repo.base_branch
-            ):
-                raise Failure("access_denied", "Repository identity changed.")
+            _check_replacement(conn, row, repo, previous_ref)
             conn.execute("UPDATE projects SET secret_ref=%s WHERE id=%s", (ref, project_id))
+            return row["secret_ref"]
+
+    def reconnect(self, owner, project_id, installation_id: int, repo: Repo, ref, previous_ref):
+        """Atomically replace the vault reference and installation on an idle project."""
+        with self.connect() as conn:
+            row = _owner_row(conn, owner, project_id, lock=True)
+            _check_replacement(conn, row, repo, previous_ref)
+            if not conn.execute(
+                """SELECT FROM auth_users u JOIN github_grants g USING(github_id)
+                   WHERE u.owner_id=%s AND u.active
+                     AND (g.expires_at>now() OR g.refresh_expires_at>now())""",
+                (owner,),
+            ).rowcount:
+                raise Failure("access_denied", "Reconnect your GitHub account first.")
+            conn.execute(
+                """UPDATE projects SET secret_ref=%s, installation_id=%s, github_connected=true
+                   WHERE id=%s""",
+                (ref, installation_id, project_id),
+            )
             return row["secret_ref"]
 
     def framework(self, owner, project_id, version):
@@ -196,7 +237,7 @@ class Store:
 
     def submit(self, owner, project_id, key, digest, request):
         with self.connect() as conn:
-            _owner_row(conn, owner, project_id, lock=True)
+            project = _owner_row(conn, owner, project_id, lock=True)
             existing = conn.execute(
                 "SELECT id, request_digest AS digest FROM jobs WHERE project_id=%s AND request_key=%s",
                 (project_id, key),
@@ -204,6 +245,8 @@ class Store:
             if existing:
                 job_id = same_request(existing, digest)
             else:
+                if not project["github_connected"]:
+                    raise Failure("access_denied", "Reconnect this repository before starting a job.")
                 version = None
                 if request["kind"] == "generation":
                     row = conn.execute(
@@ -213,6 +256,7 @@ class Store:
                     if not row or not row["active_version"]:
                         raise Failure("approval_required", "Approve the project framework first.")
                     version = row["active_version"]
+                check_job_limits(conn, owner, request)
                 row = conn.execute(
                     """
                     INSERT INTO jobs(project_id, request_key, request_digest, kind, framework_version,

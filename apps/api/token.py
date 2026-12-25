@@ -13,6 +13,8 @@ def main():
     parser.add_argument("subject", help="Owner identity (use the same value to reopen projects)")
     args = parser.parse_args()
     settings = Settings.from_env()
+    if not settings.bearer_enabled:
+        parser.error("Local tokens require a loopback PUBLIC_ORIGIN and ALLOW_LOCAL_BEARER=1.")
     if not settings.jwt_secret or not args.subject.strip():
         parser.error("Set JWT_SECRET and supply a nonempty subject.")
     now = datetime.now(UTC)

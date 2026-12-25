@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: AutomationAgentic
-  version: 1.0.0
+  version: 2.0.0
   description: |
-    JSON over HTTPS. The verified issuer and subject identify the owner; all reads and
+    JSON over HTTPS. The verified session identifies the owner; all reads and
     writes are owner-scoped. Use 404 for unknown or inaccessible records. Use 401 for
     invalid app authentication, 403 for denied integration access, 409 for conflicts,
     422 for invalid payloads, 429 for rate limits and 503 for unavailable dependencies.
@@ -13,8 +13,178 @@ info:
 servers:
   - url: /api/v1
 security:
+  - sessionCookie: []
+  - devSession: []
   - bearer: []
 paths:
+  /auth/github/start:
+    get:
+      operationId: startGithubLogin
+      security: []
+      responses:
+        '303': {description: Navigate to GitHub for consent or return with a safe error.}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/github/callback:
+    get:
+      operationId: finishGithubLogin
+      security: []
+      parameters:
+        - {name: state, in: query, schema: {type: string}}
+        - {name: code, in: query, schema: {type: string}}
+        - {name: error, in: query, schema: {type: string}}
+      responses:
+        '303': {description: Return to the configured workspace. Success sets an HttpOnly session cookie.}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/session:
+    get:
+      operationId: getSession
+      security:
+        - sessionCookie: []
+        - devSession: []
+      responses:
+        '200':
+          description: Current identity and session-bound CSRF token. Never cache.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/logout:
+    post:
+      operationId: logout
+      security:
+        - sessionCookie: []
+        - devSession: []
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '204': {description: Session revoked and cookie cleared.}
+        default: {$ref: '#/components/responses/Error'}
+  /github/install:
+    post:
+      operationId: startInstallation
+      security:
+        - sessionCookie: []
+        - devSession: []
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          description: Single-use installation link for this session.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: {type: string, format: uri}
+        default: {$ref: '#/components/responses/Error'}
+  /github/setup:
+    get:
+      operationId: finishInstallation
+      security:
+        - sessionCookie: []
+        - devSession: []
+      parameters:
+        - {name: installation_id, in: query, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+        - {name: setup_action, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
+      responses:
+        '303': {description: Return to workspace with installation result.}
+        default: {$ref: '#/components/responses/Error'}
+  /github/webhook:
+    post:
+      operationId: receiveGithubWebhook
+      security:
+        - webhookSignature: []
+      parameters:
+        - {name: X-GitHub-Event, in: header, required: true, schema: {type: string}}
+        - {name: X-GitHub-Delivery, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '204': {description: Verified event processed or already received.}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/installation:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: reconnectProject
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [installation_id]
+              properties:
+                installation_id: {type: integer, minimum: 1, maximum: 9007199254740991}
+      responses:
+        '200':
+          description: Same project, reconnected to its verified repository.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+        default: {$ref: '#/components/responses/Error'}
+  /github/installations:
+    get:
+      operationId: listInstallations
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      responses:
+        '200':
+          description: Accessible resources only. Omit next_page when complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Installation'}}
+                  next_page: {type: integer, minimum: 2}
+        default: {$ref: '#/components/responses/Error'}
+  /github/installations/{installation_id}/repositories:
+    get:
+      operationId: listRepositories
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: installation_id, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+      responses:
+        '200':
+          description: Accessible resources only. Omit next_page when complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Repository'}}
+                  next_page: {type: integer, minimum: 2}
+        default: {$ref: '#/components/responses/Error'}
+  /github/installations/{installation_id}/repositories/{github_repo_id}/branches:
+    get:
+      operationId: listBranches
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: installation_id, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+        - {name: github_repo_id, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+      responses:
+        '200':
+          description: Accessible resources only. Omit next_page when complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Branch'}}
+                  next_page: {type: integer, minimum: 2}
+        default: {$ref: '#/components/responses/Error'}
   /capabilities:
     get:
       operationId: listCapabilities
@@ -66,11 +236,12 @@ paths:
     post:
       operationId: createProject
       description: |
-        Verify GitHub token, repository, base branch, staging policy and MCP settings.
+        Verify user and installation access, repository, base branch, staging policy and MCP settings.
         Default to the GitHub default branch. A repository needs a base commit.
         Save secrets in a vault. Submit an analysis job separately after creation.
         Existing owner/repository/branch with a new key returns 409.
       parameters:
+        - $ref: '#/components/parameters/Csrf'
         - $ref: '#/components/parameters/Key'
       requestBody:
         required: true
@@ -79,11 +250,12 @@ paths:
             schema: {$ref: '#/components/schemas/CreateProject'}
             example:
               name: Store QA
-              repository_url: https://github.com/example/store
+              installation_id: 1
+              github_repo_id: 2
               provider: playwright
               language: typescript
               staging_url: https://staging.example.org
-              credentials: {github_token: EXAMPLE_ONLY}
+              credentials: {}
       responses:
         '201':
           description: Verified project, or the same project on replay.
@@ -103,11 +275,49 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Project'}
         default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/github-token:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProjectGitHubTokenStatus
+      description: Local no-login workspace only. Checks saved repository access without returning credentials.
+      responses:
+        '200':
+          description: Current repository connection status. Write access is confirmed during publication.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: {type: string, enum: [not_connected, connected, reconnect_required]}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: saveProjectGitHubToken
+      description: Validate and encrypt a replacement token, preserving staging credentials. Rejected during active jobs.
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [github_token]
+              properties:
+                github_token: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
+      responses:
+        '204': {description: Access saved. No credential is returned.}
+        default: {$ref: '#/components/responses/Error'}
   /projects/{project_id}/credentials:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
     put:
       operationId: replaceCredentials
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
       description: Verify then atomically replace the full credential set. Omitted optional secrets are removed.
       requestBody:
         required: true
@@ -132,6 +342,8 @@ paths:
       - $ref: '#/components/parameters/Version'
     put:
       operationId: approveFramework
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
       description: |
         Submit the complete user-edited rules for the latest proposal. Identical approval
         replays return 200. Changing an approval or approving a stale draft returns 409.
@@ -178,6 +390,7 @@ paths:
         Generation may continue using an approved version while reanalysis runs.
         For a feature file, send its UTF-8 contents, not a filesystem path.
       parameters:
+        - $ref: '#/components/parameters/Csrf'
         - $ref: '#/components/parameters/Key'
       requestBody:
         required: true
@@ -228,8 +441,16 @@ paths:
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
-    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+    webhookSignature: {type: apiKey, in: header, name: X-Hub-Signature-256, description: HMAC-SHA256 over the exact request bytes.}
+    sessionCookie: {type: apiKey, in: cookie, name: __Host-aa_session}
+    devSession: {type: apiKey, in: cookie, name: aa_session_dev, description: Loopback HTTP only.}
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT, description: Explicit local development mode only.}
   parameters:
+    Csrf:
+      in: header
+      name: X-CSRF-Token
+      description: Required with the configured Origin on every cookie-authenticated mutation.
+      schema: {type: string, minLength: 1}
     ProjectId:
       name: project_id
       in: path
@@ -264,6 +485,20 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
           example: {code: approval_required, message: Approve the project framework first., request_id: req-123}
   schemas:
+    Session:
+      type: object
+      additionalProperties: false
+      required: [login, csrf_token]
+      oneOf:
+        - required: [github_id]
+          not: {required: [demo]}
+        - required: [demo]
+          not: {required: [github_id]}
+      properties:
+        login: {type: string, minLength: 1}
+        github_id: {type: integer, minimum: 1}
+        demo: {const: true}
+        csrf_token: {type: string, minLength: 1}
     Error:
       type: object
       additionalProperties: false
@@ -271,20 +506,37 @@ components:
       properties:
         code:
           type: string
-          enum: [unauthenticated, access_denied, not_found, invalid_input, unsupported_stack,
+          enum: [unauthenticated, csrf_invalid, access_denied, not_found, invalid_input, unsupported_stack,
             invalid_mcp, missing_base_commit, project_exists, approval_required, stale_version,
-            analysis_active, key_conflict, rate_limited, unavailable, internal_error]
+            analysis_active, connection_conflict, github_unavailable, key_conflict, rate_limited, unavailable, internal_error]
         message: {type: string}
         request_id: {type: string}
+    Installation:
+      type: object
+      required: [id, account]
+      properties:
+        id: {type: integer, minimum: 1}
+        account: {type: string}
+        manage_url: {type: string, format: uri}
+    Repository:
+      type: object
+      required: [id, full_name, default_branch]
+      properties:
+        id: {type: integer, minimum: 1}
+        full_name: {type: string}
+        default_branch: {type: string}
+    Branch:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
     Credentials:
       type: object
       additionalProperties: false
-      required: [github_token]
       dependentRequired:
         username: [password]
         password: [username]
       properties:
-        github_token: {type: string, minLength: 1, writeOnly: true}
         username: {type: string, minLength: 1, writeOnly: true}
         password: {type: string, minLength: 1, writeOnly: true}
         mcp_token: {type: string, minLength: 1, writeOnly: true}
@@ -299,10 +551,11 @@ components:
       default: {profile: managed-playwright, browser: chromium}
     ProjectSettings:
       type: object
-      required: [name, repository_url, staging_url, provider, language]
+      required: [name, github_repo_id, staging_url, provider, language]
       properties:
         name: {type: string, minLength: 1, maxLength: 100}
-        repository_url: {type: string, format: uri, pattern: '^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'}
+        github_repo_id: {type: integer, minimum: 1, maximum: 9007199254740991}
+        installation_id: {type: integer, minimum: 1, maximum: 9007199254740991}
         staging_url: {type: string, format: uri, pattern: '^https://'}
         base_branch: {type: string, minLength: 1}
         provider: {type: string, enum: [playwright]}
@@ -313,7 +566,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/ProjectSettings'
       unevaluatedProperties: false
-      required: [credentials]
+      required: [installation_id]
       properties:
         credentials: {$ref: '#/components/schemas/Credentials'}
     Project:
@@ -321,8 +574,10 @@ components:
       allOf:
         - $ref: '#/components/schemas/ProjectSettings'
       unevaluatedProperties: false
-      required: [id, created_at, base_branch, mcp_config]
+      required: [id, created_at, base_branch, mcp_config, repository_url, github_connected]
       properties:
+        github_connected: {type: boolean}
+        repository_url: {type: string, format: uri, pattern: '^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'}
         id: {type: string, format: uuid}
         created_at: {type: string, format: date-time}
         latest_version: {type: integer, minimum: 1}

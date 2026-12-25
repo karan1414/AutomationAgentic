@@ -58,13 +58,11 @@ def workflow(
         job.update(fields)
 
     def complete(pr):
-        if pr.commit_sha != job.get("commit_sha") or pr.draft != (
-            job.get("test_result") == "failed"
-        ):
+        # Both outcomes publish drafts. Job status still describes verification.
+        status = {"passed": "succeeded", "failed": "draft_pr"}.get(job.get("test_result"))
+        if not status or pr.commit_sha != job.get("commit_sha") or pr.draft is not True:
             raise Failure("publication_failed", "Publication does not match recorded verification.")
-        store.finish(
-            job, "draft_pr" if pr.draft else "succeeded", stage="publish", pr_url=pr.pr_url
-        )
+        store.finish(job, status, stage="publish", pr_url=pr.pr_url)
 
     project = job["project"]
     repo = Repo(project["github_repo_id"], project["repository_url"], project["base_branch"])
@@ -106,7 +104,7 @@ def workflow(
         patch = agent.generate(snapshot, rules, scenario, candidates, evidence, prior, diagnostics)
         if prior:
             for name in prior.tests:
-                preserve_assertions(prior.files[name], patch.files.get(name, ""))
+                preserve_assertions(prior.files[name], patch.files.get(name, ""), name, secrets)
         check_text(json.dumps([patch.mapping, patch.reused, list(patch.files)]), secrets)
         for text in patch.files.values():
             check_text(text, secrets)

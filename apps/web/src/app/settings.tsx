@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, LockKeyhole } from 'lucide-react';
+import { GitHubAccess, GitHubError } from './github';
 import { message, type Capabilities, type Client, type Credentials, type Project } from '../api';
 
 function readSecrets(form: HTMLFormElement): Credentials {
-  const credentials: Credentials = { github_token: '' };
+  const credentials: Credentials = {};
   for (const input of form.querySelectorAll<HTMLInputElement>('[data-secret]')) {
     if (input.value) credentials[input.name as keyof Credentials] = input.value;
     input.value = '';
@@ -13,36 +14,23 @@ function readSecrets(form: HTMLFormElement): Credentials {
 
 function Secrets() {
   return (
-    <>
-      <label>
-        GitHub token
-        <input
-          name="github_token"
-          data-secret
-          type="password"
-          required
-          autoComplete="new-password"
-          placeholder="Repository-scoped access token"
-        />
-      </label>
-      <details>
-        <summary>Test account and MCP token (optional)</summary>
-        <div className="grid">
-          <label>
-            Test username
-            <input name="username" data-secret autoComplete="off" />
-          </label>
-          <label>
-            Test password
-            <input name="password" data-secret type="password" autoComplete="new-password" />
-          </label>
-        </div>
+    <details>
+      <summary>Test account and MCP token (optional)</summary>
+      <div className="grid">
         <label>
-          MCP token
-          <input name="mcp_token" data-secret type="password" autoComplete="new-password" />
+          Test username
+          <input name="username" data-secret autoComplete="off" />
         </label>
-      </details>
-    </>
+        <label>
+          Test password
+          <input name="password" data-secret type="password" autoComplete="new-password" />
+        </label>
+      </div>
+      <label>
+        MCP token
+        <input name="mcp_token" data-secret type="password" autoComplete="new-password" />
+      </label>
+    </details>
   );
 }
 
@@ -50,15 +38,13 @@ export function ConnectForm({
   api,
   capabilities,
   onConnect,
-  cancel,
 }: {
   api: Client;
   capabilities: Capabilities;
   onConnect: (project: Project) => void;
-  cancel: () => void;
 }) {
   const [stackIndex, setStack] = useState(0);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const [connected, setConnected] = useState<Project>();
   const stack = capabilities.stacks[stackIndex];
@@ -67,7 +53,7 @@ export function ConnectForm({
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !e.currentTarget.elements.namedItem('base_branch')) return;
     setBusy(true);
     setError('');
     const credentials = readSecrets(e.currentTarget);
@@ -80,9 +66,10 @@ export function ConnectForm({
     try {
       const project = await api.create({
         name: text('name'),
-        repository_url: text('repository_url'),
+        installation_id: Number(text('installation_id')),
+        github_repo_id: Number(text('github_repo_id')),
         staging_url: text('staging_url'),
-        base_branch: text('base_branch') || undefined,
+        base_branch: text('base_branch'),
         credentials,
         provider: stack.provider,
         language: stack.language,
@@ -98,7 +85,7 @@ export function ConnectForm({
       }
       onConnect(project);
     } catch (err) {
-      setError(message(err));
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -107,7 +94,7 @@ export function ConnectForm({
   if (connected)
     return (
       <div className="panel stack">
-        <div role="alert">{error}</div>
+        <div role="alert">{String(error)}</div>
         <button onClick={() => onConnect(connected)}>
           Open project
           <ArrowRight />
@@ -120,65 +107,56 @@ export function ConnectForm({
       <h1>New project</h1>
       <p>Connect a repository to discover its testing conventions.</p>
       <form method="post" className="panel stack" onSubmit={submit} autoComplete="off">
-        <h2>Repository</h2>
-        <div className="grid">
-          <label>
-            Project name
-            <input name="name" required maxLength={100} placeholder="Store QA" />
-          </label>
-          <label>
-            Base branch
-            <input name="base_branch" placeholder="Repository default" />
-          </label>
-        </div>
-        <label>
-          GitHub repository URL
-          <input name="repository_url" required type="url" placeholder="https://github.com/owner/repo" />
-        </label>
-        <label>
-          Staging URL
-          <input name="staging_url" required type="url" placeholder="https://staging.example.com" />
-        </label>
-        <hr />
-        <h2>Automation</h2>
-        <div className="grid">
-          <label>
-            Provider and language
-            <select value={stackIndex} onChange={(e) => setStack(Number(e.target.value))}>
-              {capabilities.stacks.map((s, index) => (
-                <option key={index} value={index}>
-                  {s.provider === 'playwright' ? 'Playwright' : s.provider} ·{' '}
-                  {s.language === 'typescript' ? 'TypeScript' : s.language}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            MCP profile
-            <select key={stackIndex} name="profile">
-              {stack.profiles.map((p, index) => (
-                <option key={index} value={index}>
-                  {p.profile} · {p.browser ?? 'chromium'}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <hr />
-        <h2>
-          <LockKeyhole /> Credentials
-        </h2>
-        <Secrets />
-        {error && <div role="alert">{error}</div>}
-        <div className="end">
-          <button type="button" className="quiet" disabled={busy} onClick={cancel}>
-            Cancel
-          </button>
-          <button disabled={busy}>
-            {busy ? 'Connecting…' : 'Connect and analyse'}
-            <ArrowRight />
-          </button>
-        </div>
+        <fieldset disabled={busy} className="stack">
+          <GitHubAccess api={api}>
+            <hr />
+            <label>
+              Project name
+              <input name="name" required maxLength={100} placeholder="Store QA" />
+            </label>
+            <label>
+              Staging URL
+              <input name="staging_url" required type="url" placeholder="https://staging.example.com" />
+            </label>
+            <hr />
+            <h2>Automation</h2>
+            <div className="grid">
+              <label>
+                Provider and language
+                <select value={stackIndex} onChange={(e) => setStack(Number(e.target.value))}>
+                  {capabilities.stacks.map((s, index) => (
+                    <option key={index} value={index}>
+                      {s.provider === 'playwright' ? 'Playwright' : s.provider} ·{' '}
+                      {s.language === 'typescript' ? 'TypeScript' : s.language}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                MCP profile
+                <select key={stackIndex} name="profile">
+                  {stack.profiles.map((p, index) => (
+                    <option key={index} value={index}>
+                      {p.profile} · {p.browser ?? 'chromium'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <hr />
+            <h2>
+              <LockKeyhole /> Credentials
+            </h2>
+            <Secrets />
+            {!!error && <GitHubError error={error} />}
+            <div className="end">
+              <button disabled={busy}>
+                {busy ? 'Connecting…' : 'Connect and analyse'}
+                <ArrowRight />
+              </button>
+            </div>
+          </GitHubAccess>
+        </fieldset>
       </form>
     </section>
   );
@@ -226,6 +204,107 @@ export function Rotate({ api, id, close }: { api: Client; id: string; close: () 
           Cancel
         </button>
         <button disabled={busy}>Replace credentials</button>
+      </div>
+    </form>
+  );
+}
+
+export function Reconnect({
+  api, project, done,
+}: {
+  api: Client;
+  project: Project;
+  done: (current: Project) => void;
+}) {
+  const [error, setError] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
+
+  async function reconnect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const id = Number(new FormData(event.currentTarget).get('installation_id'));
+    if (!id) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      done(await api.reconnect(project.id, id));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="panel stack" method="post" onSubmit={reconnect}>
+      <p>
+        Reconnect {project.repository_url.slice(19)} to run tests. Existing rules, run history
+        and staging credentials will be preserved.
+      </p>
+      <fieldset disabled={busy} className="stack">
+        <GitHubAccess api={api} projectId={project.id}>
+          {!!error && <GitHubError error={error} />}
+          <div className="end">
+            <button disabled={busy}>{busy ? 'Reconnecting…' : 'Reconnect repository'}</button>
+          </div>
+        </GitHubAccess>
+      </fieldset>
+    </form>
+  );
+}
+
+export function TokenAccess({ api, id, revision, done }: { api: Client; id: string; revision: string; done: () => void }) {
+  const [status, setStatus] = useState('Checking access…');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const labels = {
+    not_connected: 'Not connected',
+    connected: 'Connected',
+    reconnect_required: 'Reconnect required',
+  };
+  useEffect(() => {
+    let active = true;
+    api.githubTokenStatus(id).then((data) => {
+      if (active) setStatus(labels[data.status]);
+    }).catch((e) => {
+      if (active) { setStatus('Unable to check'); setError(message(e)); }
+    });
+    return () => { active = false; };
+  }, [api, id, revision]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const input = event.currentTarget.elements.namedItem('github_token') as HTMLInputElement;
+    const token = input.value.trim();
+    input.value = '';
+    if (!token) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.saveGitHubToken(id, token);
+      setStatus('Connected');
+      done();
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <form method="post" className="panel stack" autoComplete="off" onSubmit={save}>
+      <div className="row">
+        <h2>GitHub repository access</h2>
+        <span role="status">{status}</span>
+      </div>
+      <p>Save a token once to use the latest repository code and create draft PRs.
+        Give Contents and Pull requests read and write access for this repository.</p>
+      <label>
+        GitHub token
+        <input name="github_token" type="password" autoComplete="new-password" required
+          maxLength={4096} placeholder="Enter a new token to connect or replace access" />
+      </label>
+      <small>Saved securely. Never shown again. Test account credentials are preserved.</small>
+      {error && <div role="alert">{error}</div>}
+      <div className="end">
+        <button disabled={busy}>{busy ? 'Checking access…' : 'Save GitHub access'}</button>
       </div>
     </form>
   );

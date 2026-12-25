@@ -192,7 +192,8 @@ def test_recover_lost_responses_and_closed_pr(adapter, tmp_path, decision):
     result = gh.publish(
         REPO, Snapshot(tmp_path, SOURCE), remote.job, PATCH, report, remote.job.update
     )
-    assert result.draft is (decision == "draft")
+    assert result.draft is True
+    assert remote.job["test_result"] == ("passed" if decision == "pass" else "failed")
     assert result.pr_url == REPO.repository_url + "/pull/7"
     remote.pr["state"] = "closed"
     remote.remote = None
@@ -202,6 +203,12 @@ def test_recover_lost_responses_and_closed_pr(adapter, tmp_path, decision):
         == result
     )
     assert remote.writes == ["/git/trees", "/git/commits", "/git/refs", "/pulls"]
+    remote.pr["draft"] = False
+    with pytest.raises(Failure) as error:
+        gh.recover(REPO, remote.job, remote.job.update)
+    assert error.value.code == "repo_changed"
+    assert remote.writes.count("/pulls") == 1
+    remote.pr["draft"] = True
     remote.pr["head"]["ref"] = "feature/unrelated"
     with pytest.raises(Failure) as error:
         gh.recover(REPO, remote.job, remote.job.update)

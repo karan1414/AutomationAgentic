@@ -31,7 +31,6 @@ class Input(BaseModel):
 
 
 class Credentials(Input):
-    github_token: Text = Field(repr=False)
     username: Text | None = Field(default=None, repr=False)
     password: Text | None = Field(default=None, repr=False)
     mcp_token: Text | None = Field(default=None, repr=False)
@@ -40,8 +39,6 @@ class Credentials(Input):
     def check_pair(self):
         if bool(self.username) != bool(self.password):
             raise ValueError("Both staging credentials are required")
-        if any(ch.isspace() for ch in self.github_token):
-            raise ValueError("Invalid token")
         return self
 
 
@@ -50,14 +47,18 @@ class Mcp(Input):
     browser: Text = "chromium"
 
 
-class Project(Input):
+class Installation(Input):
+    installation_id: int = Field(gt=0, le=2**53 - 1)
+
+
+class Project(Installation):
     name: Text = Field(max_length=100)
-    repository_url: str = Field(pattern=r"^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    github_repo_id: int = Field(gt=0, le=2**53 - 1)
     staging_url: Text
     base_branch: Text | None = None
     provider: Text
     language: Text
-    credentials: Credentials
+    credentials: Credentials = Field(default_factory=Credentials)
     mcp_config: Mcp = Field(default_factory=lambda: Mcp(**PROFILE))
 
     def check(self, staging_hosts):
@@ -81,8 +82,16 @@ class Project(Input):
             allowed = False
         if not allowed:
             raise Failure("invalid_input", "Use an approved HTTPS staging URL without credentials.")
-        if any(part in (".", "..") for part in self.repository_url.split("/")[-2:]):
-            raise Failure("invalid_input", "Invalid repository.")
+
+
+class GitHubToken(Input):
+    github_token: Text = Field(repr=False, max_length=4096)
+
+    @model_validator(mode="after")
+    def token_format(self):
+        if not self.github_token.isascii() or any(c.isspace() for c in self.github_token):
+            raise ValueError("Invalid GitHub token")
+        return self
 
 
 class Approval(Input):

@@ -93,3 +93,39 @@ def test_hermes_subprocess(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_analysis_and_generation_share_execution_restrictions(tmp_path):
+    from packages.core import Evidence
+    from packages.core.test_policy import RESTRICTIONS
+    from packages.generation import Agent
+    from packages.generation.tests.test_generation import Scripted
+
+    (tmp_path / "package.json").write_text("{}")
+    model = Scripted(
+        [
+            {"text": "Reuse the login helper."},
+            {
+                "files": {
+                    "tests/login.spec.ts": "test('login', async()=>{expect(heading).toBe('Dashboard')})"
+                },
+                "reused": [],
+                "tests": ["tests/login.spec.ts"],
+                "mapping": {"Dashboard": "login"},
+            },
+        ]
+    )
+    snap = Snapshot(tmp_path, "c" * 40)
+    rules = repository.analyse(snap, model)
+    Agent({}, {}, model=model).generate(
+        snap,
+        rules,
+        Scenario("feature", "Feature: Login"),
+        "",
+        Evidence([], ["heading"], ["Dashboard"]),
+        None,
+        "",
+    )
+    assert all(RESTRICTIONS in prompt for prompt in model.prompts)
+    assert RESTRICTIONS in rules
+    assert "throw a clear error" in RESTRICTIONS and "Never skip" in RESTRICTIONS

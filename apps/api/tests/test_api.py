@@ -19,11 +19,12 @@ from packages.store import Store
 
 SAMPLE = {
     "name": "Login",
-    "repository_url": "https://github.com/example/sample",
+    "github_repo_id": 2,
+    "installation_id": 1,
     "provider": "playwright",
     "language": "typescript",
     "staging_url": "https://staging.example.org/login",
-    "credentials": {"github_token": "secret-marker-123"},
+    "credentials": {"username": "sample", "password": "secret-marker-123"},
 }
 GEN = {"kind": "generation", "input_type": "test_case", "input_text": "Login. Expect Dashboard."}
 API = "/api/v1/projects"
@@ -39,14 +40,42 @@ class FakeVault:
         self.values[key] = credentials
         return key
 
+    def get(self, key):
+        return self.values[key]
+
     def delete(self, key):
         del self.values[key]
 
 
-def verify(url, branch, token):
-    if token in ("bad", "changed"):
-        raise Failure("access_denied" if token == "bad" else "repo_changed", "Private details")
-    return Repo(2 if token == "other" else 1, url, branch or "main")
+class ExampleApp:
+    def validate_installation(self, owner, installation_id):
+        if installation_id != 1:
+            raise Failure("access_denied", "Private details")
+
+    def installations(self, owner, page):
+        return {
+            "items": [
+                {
+                    "id": 1,
+                    "account": "example",
+                    "manage_url": "https://github.com/settings/installations/1",
+                }
+            ]
+        }
+
+    def repositories(self, owner, installation_id, page):
+        self.validate_installation(owner, installation_id)
+        return {"items": [{"id": 2, "full_name": "example/sample", "default_branch": "main"}]}
+
+    def branches(self, owner, installation_id, github_repo_id, page):
+        self.verify(owner, installation_id, github_repo_id, None)
+        return {"items": [{"name": "main" if page == 1 else "next"}]}
+
+    def verify(self, owner, installation_id, github_repo_id, branch):
+        self.validate_installation(owner, installation_id)
+        if github_repo_id != 2:
+            raise Failure("repo_changed", "Private details")
+        return Repo(2, "https://github.com/example/sample", branch or "main")
 
 
 def headers(sub="alice", key=None, **claims):
@@ -56,7 +85,15 @@ def headers(sub="alice", key=None, **claims):
 
 
 def settings(dsn):
-    return Settings(dsn, SIGNING, "y" * 32, ("staging.example.org",))
+    return Settings(
+        dsn,
+        SIGNING,
+        "y" * 32,
+        ("staging.example.org",),
+        allow_local_bearer=True,
+        github_app_enabled=True,
+        github_app_slug="example-app",
+    )
 
 
 @pytest.fixture
@@ -84,7 +121,9 @@ def vault():
 
 @pytest.fixture
 def api(store, vault):
-    with TestClient(create_app(settings(store.dsn), vault=vault, verify_repo=verify)) as client:
+    with TestClient(
+        create_app(settings(store.dsn), vault=vault, github_app=ExampleApp())
+    ) as client:
         client.headers.update(headers())
         yield client
 
@@ -148,9 +187,13 @@ def test_no_database_needed_for_identity_and_capabilities():
         ({"mcp_config": {"profile": "other"}}, "invalid_mcp"),
         ({"mcp_config": {"command": "shell"}}, "invalid_mcp"),
         ({"provider": "robot"}, "unsupported_stack"),
-        ({"credentials": {"username": "user", "github_token": "token"}}, "invalid_input"),
-        ({"credentials": {"github_token": "bad"}}, "access_denied"),
-        ({"credentials": {"github_token": "changed"}}, "invalid_input"),
+        ({"credentials": {"username": "user"}}, "invalid_input"),
+        ({"credentials": {"github_token": "bad"}}, "invalid_input"),
+        ({"repository_url": "https://github.com/example/other"}, "invalid_input"),
+        ({"installation_id": True}, "invalid_input"),
+        ({"installation_id": 0}, "invalid_input"),
+        ({"installation_id": 123}, "access_denied"),
+        ({"github_repo_id": 123}, "invalid_input"),
         ({"base_branch": None}, "invalid_input"),
     ],
 )
@@ -176,15 +219,15 @@ def test_idempotency_rotation_and_tenant_scope(api, vault):
     assert api.get(project, headers=headers("bob")).status_code == 404
     assert api.get(project + "/jobs", headers=headers("bob")).status_code == 404
     assert (
-        api.post(API, json={**SAMPLE, "credentials": {"github_token": "other"}}).json()["code"]
+        api.post(API, json={**SAMPLE, "credentials": {"mcp_token": "other"}}).json()["code"]
         == "key_conflict"
     )
     assert api.post(API, json=SAMPLE, headers=headers()).json()["code"] == "project_exists"
     url = project + "/credentials"
-    assert api.put(url, json={"github_token": "other"}).status_code == 403
+    assert api.put(url, json={"github_token": "other"}).status_code == 422
     assert list(vault.values.values()) == [SAMPLE["credentials"]]
-    assert api.put(url, json={"github_token": "new"}).status_code == 204
-    assert list(vault.values.values()) == [{"github_token": "new"}]
+    assert api.put(url, json={"mcp_token": "new"}).status_code == 204
+    assert list(vault.values.values()) == [{"mcp_token": "new"}]
 
 
 def test_concurrent_approval_and_pinning(api, project, store):

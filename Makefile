@@ -8,7 +8,13 @@ images:
 	docker build -f infra/agent.Dockerfile -t aa-agent:local .
 	docker compose build api web
 
+.PHONY: migrate
+migrate:
+	docker compose up -d --wait db
+	docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U migration_owner -d automation -f /opt/aa-database/migrate.sql
+
 up: init images
+	$(MAKE) migrate
 	docker compose up -d --wait --pull missing
 
 down:
@@ -28,3 +34,10 @@ web-test:
 .PHONY: integration
 integration: init images
 	sh infra/check.sh
+
+.PHONY: check-migrations check-session
+check-migrations:
+	sh infra/check-migrations.sh
+
+check-session:
+	sh infra/check-session.sh
