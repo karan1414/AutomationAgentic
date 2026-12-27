@@ -17,6 +17,46 @@ security:
   - devSession: []
   - bearer: []
 paths:
+  /auth/mode:
+    get:
+      operationId: getSignInMode
+      security: []
+      responses:
+        '200':
+          description: Sign-in mode configured by the operator.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode]
+                properties:
+                  mode: {enum: [email, github]}
+  /auth/email/start:
+    post:
+      operationId: requestEmailSignIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+      responses:
+        '204': {description: Request handled without revealing invitation or delivery status.}
+        default: {$ref: '#/components/responses/Error'}
+  /auth/email/callback:
+    get:
+      operationId: finishEmailSignIn
+      security: []
+      parameters:
+        - {name: code, in: query, schema: {type: string}}
+      responses:
+        '303': {description: Return to the workspace with a session cookie after verification.}
+        default: {$ref: '#/components/responses/Error'}
   /auth/github/start:
     get:
       operationId: startGithubLogin
@@ -263,6 +303,59 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Project'}
         default: {$ref: '#/components/responses/Error'}
+  /ai/test:
+    post:
+      operationId: testAiConnection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelConnection'}
+      responses:
+        '204': {description: AI provider connection verified.}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/hosted:
+    post:
+      operationId: createHostedProject
+      parameters:
+        - $ref: '#/components/parameters/Key'
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HostedProject'}
+      responses:
+        '201':
+          description: Created a project after validating the repository and AI provider.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/ai:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProjectAiSettings
+      responses:
+        '200':
+          description: Redacted provider settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelSettings'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: replaceProjectAiSettings
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelConnection'}
+      responses:
+        '204': {description: Provider verified and replacement saved.}
+        default: {$ref: '#/components/responses/Error'}
   /projects/{project_id}:
     parameters:
       - $ref: '#/components/parameters/ProjectId'
@@ -388,6 +481,7 @@ paths:
         Generation pins the currently approved version, even if a newer draft exists.
         Return 409 for generation without approval or a second concurrent analysis.
         Generation may continue using an approved version while reanalysis runs.
+        Hosted generation uses the review-only batches endpoint, never this legacy route.
         For a feature file, send its UTF-8 contents, not a filesystem path.
       parameters:
         - $ref: '#/components/parameters/Csrf'
@@ -439,6 +533,112 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Job'}
         default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/batches:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listBatches
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Batch history, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Batch'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: submitBatch
+      description: Hosted only. Pins approved rules. Verification never publishes.
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BatchRequest'}
+      responses:
+        '202': {$ref: '#/components/responses/Batch'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/batches/{batch_id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BatchId'
+    get:
+      operationId: getBatch
+      responses:
+        '200': {$ref: '#/components/responses/Batch'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/batches/{batch_id}/artifact:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BatchId'
+    get:
+      operationId: getBatchArtifact
+      description: Read the saved patch. Returns 409 when there is no verified artifact.
+      responses:
+        '200':
+          description: Immutable review artifact.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BatchArtifact'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/batches/{batch_id}/review:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BatchId'
+    get:
+      operationId: getBatchReview
+      responses:
+        '200':
+          description: Read-only comparison against the pinned base commit.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BatchReview'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/batches/{batch_id}/base-status:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BatchId'
+    get:
+      operationId: getBatchBaseStatus
+      responses:
+        '200':
+          description: Current and verified base branch commits.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BatchBaseStatus'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/batches/{batch_id}/publish:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/BatchId'
+    post:
+      operationId: publishBatch
+      description: Queue an explicit request to create the batch's only draft PR. Existing active or successful requests are returned instead of creating another.
+      parameters:
+        - $ref: '#/components/parameters/Csrf'
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest]
+              properties:
+                digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+                retry_of: {type: string, format: uuid, description: The failed attempt explicitly selected for retry.}
+      responses:
+        '202': {$ref: '#/components/responses/Batch'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     webhookSignature: {type: apiKey, in: header, name: X-Hub-Signature-256, description: HMAC-SHA256 over the exact request bytes.}
@@ -453,6 +653,11 @@ components:
       schema: {type: string, minLength: 1}
     ProjectId:
       name: project_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    BatchId:
+      name: batch_id
       in: path
       required: true
       schema: {type: string, format: uuid}
@@ -473,6 +678,11 @@ components:
       description: Opaque cursor from the previous page of 25 items, scoped to the caller and collection.
       schema: {type: string, minLength: 1}
   responses:
+    Batch:
+      description: Verification state with one result per uploaded file.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Batch'}
     Framework:
       description: Original proposal and, after approval, the final rules and reviewer.
       content:
@@ -491,13 +701,16 @@ components:
       required: [login, csrf_token]
       oneOf:
         - required: [github_id]
-          not: {required: [demo]}
+          not: {anyOf: [{required: [demo]}, {required: [email_signin]}]}
         - required: [demo]
-          not: {required: [github_id]}
+          not: {anyOf: [{required: [github_id]}, {required: [email_signin]}]}
+        - required: [email_signin]
+          not: {anyOf: [{required: [github_id]}, {required: [demo]}]}
       properties:
         login: {type: string, minLength: 1}
         github_id: {type: integer, minimum: 1}
         demo: {const: true}
+        email_signin: {const: true}
         csrf_token: {type: string, minLength: 1}
     Error:
       type: object
@@ -507,8 +720,11 @@ components:
         code:
           type: string
           enum: [unauthenticated, csrf_invalid, access_denied, not_found, invalid_input, unsupported_stack,
-            invalid_mcp, missing_base_commit, project_exists, approval_required, stale_version,
-            analysis_active, connection_conflict, github_unavailable, key_conflict, rate_limited, unavailable, internal_error]
+            invalid_mcp, invalid_batch, batch_secrets, invalid_staging, batch_not_ready,
+            review_mismatch, review_unavailable, stale_base, retry_unavailable, reverify_required,
+            missing_base_commit, project_exists, approval_required, stale_version,
+            analysis_active, connection_conflict, github_unavailable, key_conflict, rate_limited, unavailable, internal_error,
+            ai_access_denied, ai_configuration, ai_unavailable, generation_unavailable]
         message: {type: string}
         request_id: {type: string}
     Installation:
@@ -549,9 +765,40 @@ components:
         profile: {type: string, pattern: '^[a-z0-9-]{1,64}$'}
         browser: {type: string, enum: [chromium, firefox, webkit], default: chromium}
       default: {profile: managed-playwright, browser: chromium}
+    ModelConnection:
+      type: object
+      additionalProperties: false
+      required: [provider, model, api_key]
+      properties:
+        provider: {enum: [openai, azure_openai]}
+        model: {type: string, minLength: 1, maxLength: 128}
+        api_key: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
+        endpoint: {type: string, format: uri, maxLength: 255}
+      if: {properties: {provider: {const: azure_openai}}}
+      then: {required: [endpoint]}
+      else: {properties: {endpoint: false}}
+    ModelSettings:
+      type: object
+      additionalProperties: false
+      required: [configured]
+      properties:
+        configured: {type: boolean}
+        provider: {enum: [openai, azure_openai]}
+        model: {type: string}
+        endpoint: {type: string, format: uri}
+    HostedProject:
+      type: object
+      additionalProperties: false
+      required: [name, repository_url, github_token, ai]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        repository_url: {type: string, format: uri, pattern: '^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'}
+        base_branch: {type: string, minLength: 1, maxLength: 255}
+        github_token: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
+        ai: {$ref: '#/components/schemas/ModelConnection'}
     ProjectSettings:
       type: object
-      required: [name, github_repo_id, staging_url, provider, language]
+      required: [name, github_repo_id, provider, language]
       properties:
         name: {type: string, minLength: 1, maxLength: 100}
         github_repo_id: {type: integer, minimum: 1, maximum: 9007199254740991}
@@ -566,7 +813,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/ProjectSettings'
       unevaluatedProperties: false
-      required: [installation_id]
+      required: [installation_id, staging_url]
       properties:
         credentials: {$ref: '#/components/schemas/Credentials'}
     Project:
@@ -577,6 +824,7 @@ components:
       required: [id, created_at, base_branch, mcp_config, repository_url, github_connected]
       properties:
         github_connected: {type: boolean}
+        github_access: {const: token}
         repository_url: {type: string, format: uri, pattern: '^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'}
         id: {type: string, format: uuid}
         created_at: {type: string, format: date-time}
@@ -593,6 +841,7 @@ components:
         version: {type: integer, minimum: 1}
         analysis_id: {type: string, format: uuid}
         source_sha: {$ref: '#/components/schemas/Sha'}
+        findings: {$ref: '#/components/schemas/RepositoryFindings'}
         proposed_rules: {$ref: '#/components/schemas/Rules'}
         approved: {type: boolean}
         approved_rules: {$ref: '#/components/schemas/Rules'}
@@ -602,6 +851,141 @@ components:
       if: {properties: {approved: {const: true}}}
       then: {required: [approved_rules, approved_by, approved_at]}
       else: {not: {anyOf: [{required: [approved_rules]}, {required: [approved_by]}, {required: [approved_at]}]}}
+    RepositoryFindings:
+      type: object
+      description: Observations and scan coverage from the proposal's source commit. Omitted for older analyses.
+      additionalProperties: false
+      required: [framework, test_folders, reusable_helpers, conflicts, scan_coverage]
+      properties:
+        framework: {type: string}
+        test_folders: {type: array, items: {type: string}}
+        reusable_helpers: {type: array, items: {type: string}}
+        conflicts: {type: array, items: {type: string}}
+        scan_coverage: {type: string}
+    BatchRequest:
+      type: object
+      additionalProperties: false
+      required: [framework_version, staging_url, files]
+      properties:
+        framework_version: {type: integer, minimum: 1, maximum: 2147483647}
+        staging_url: {type: string, format: uri, maxLength: 2048}
+        credentials:
+          type: object
+          additionalProperties: false
+          required: [username, password]
+          properties:
+            username: {type: string, minLength: 1, maxLength: 256, writeOnly: true}
+            password: {type: string, minLength: 1, maxLength: 1024, writeOnly: true}
+        files:
+          type: array
+          description: Unique names (case-insensitive), UTF-8 contents up to 200,000 bytes total. Each .txt describes one test case.
+          minItems: 1
+          maxItems: 5
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, text]
+            properties:
+              name: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9_][A-Za-z0-9_. -]*\.(?:[Ff][Ee][Aa][Tt][Uu][Rr][Ee]|[Tt][Xx][Tt])$'}
+              text: {type: string, minLength: 1, maxLength: 100000, pattern: '\S'}
+    BatchFileResult:
+      type: object
+      additionalProperties: false
+      required: [name, status]
+      properties:
+        name: {type: string}
+        status: {type: string, enum: [pending, running, passed, reproducible_failure, blocked, not_verified]}
+        summary: {type: string}
+        mapping: {type: object, additionalProperties: {type: string}}
+    Batch:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, framework_version, status, stage, created_at, results]
+      properties:
+        id: {type: string, format: uuid}
+        project_id: {type: string, format: uuid}
+        framework_version: {type: integer, minimum: 1}
+        status: {type: string, enum: [queued, running, blocked, ready_for_review]}
+        stage: {type: string, enum: [pending, checkout, retrieve, inspect, generate, verify]}
+        created_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        base_sha: {$ref: '#/components/schemas/Sha'}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        summary: {type: string}
+        test_result: {type: string, enum: [passed, failed]}
+        results: {type: array, items: {$ref: '#/components/schemas/BatchFileResult'}}
+        reverify_required: {type: boolean}
+        publication: {$ref: '#/components/schemas/DraftPublication'}
+    DraftPublication:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [queued, running, failed, published]}
+        pr_url: {type: string, format: uri}
+        error_code: {type: string}
+        summary: {type: string}
+    BatchBaseStatus:
+      type: object
+      additionalProperties: false
+      required: [base_sha, current_base_sha]
+      properties:
+        base_sha: {$ref: '#/components/schemas/Sha'}
+        current_base_sha: {$ref: '#/components/schemas/Sha'}
+    DiffFile:
+      type: object
+      additionalProperties: false
+      required: [path, before, after, added, edits]
+      properties:
+        path: {type: string}
+        before: {type: string}
+        after: {type: string}
+        added: {type: boolean}
+        edits:
+          type: array
+          description: Zero-based, half-open line ranges.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, before_start, before_end, after_start, after_end]
+            properties:
+              kind: {type: string, enum: [equal, insert, delete, replace]}
+              before_start: {type: integer, minimum: 0}
+              before_end: {type: integer, minimum: 0}
+              after_start: {type: integer, minimum: 0}
+              after_end: {type: integer, minimum: 0}
+    BatchReview:
+      type: object
+      additionalProperties: false
+      required: [base_sha, current_base_sha, framework_version, digest, files, tests, reused, results, summary, test_result]
+      properties:
+        coverage_version: {type: integer, minimum: 1}
+        base_sha: {$ref: '#/components/schemas/Sha'}
+        current_base_sha: {$ref: '#/components/schemas/Sha'}
+        framework_version: {type: integer, minimum: 1}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        files: {type: array, items: {$ref: '#/components/schemas/DiffFile'}}
+        tests: {type: array, items: {type: string}}
+        reused: {type: array, items: {type: string}}
+        results: {type: array, items: {$ref: '#/components/schemas/BatchFileResult'}}
+        summary: {type: string}
+        test_result: {type: string, enum: [passed, failed]}
+    BatchArtifact:
+      type: object
+      additionalProperties: false
+      required: [base_sha, framework_version, digest, files, tests, reused, results, summary, test_result]
+      properties:
+        coverage_version: {type: integer, minimum: 1}
+        base_sha: {$ref: '#/components/schemas/Sha'}
+        framework_version: {type: integer, minimum: 1}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        files: {type: object, additionalProperties: {type: string}}
+        tests: {type: array, items: {type: string}}
+        reused: {type: array, items: {type: string}}
+        results: {type: array, items: {$ref: '#/components/schemas/BatchFileResult'}}
+        summary: {type: string}
+        test_result: {type: string, enum: [passed, failed]}
     JobRequest:
       oneOf:
         - type: object

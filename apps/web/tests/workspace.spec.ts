@@ -38,6 +38,76 @@ const draft = {
 const session = { github_id: 123, login: 'qa-owner', csrf_token: 'csrf-secret' };
 const signedOut = { status: 401, json: { code: 'unauthenticated', message: 'Denied' } };
 
+test('hosted review saves edits and keeps approval active while a new proposal is reviewed', async ({ page }) => {
+  const findings = {
+    framework: 'Playwright Test / TypeScript',
+    test_folders: ['specs/auth'],
+    reusable_helpers: ['pages/Login.ts: signIn'],
+    conflicts: ['specs/auth/legacy.spec.ts uses a skip modifier'],
+    scan_coverage: 'source files: 5',
+  };
+  const proposals = [
+    { ...draft, findings, version: 1 },
+    { ...draft, findings: { ...findings, conflicts: [] }, proposed_rules: 'Reuse signIn and signOut' },
+  ];
+  let latest = 1;
+  const approvals = new Map<number, string>();
+  let active: number | undefined;
+  await page.route('**/api/v1/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/session')) return route.fulfill({
+      json: { email_signin: true, login: 'colleague@example.org', csrf_token: 'csrf' },
+    });
+    if (path.endsWith('/capabilities')) return route.fulfill({ json: capabilities });
+    const project = { ...repo, github_access: 'token', latest_version: latest, active_version: active };
+    if (path.endsWith('/projects')) return route.fulfill({ json: { items: [project] } });
+    if (path.endsWith('/shop')) return route.fulfill({ json: project });
+    if (path.endsWith('/jobs')) {
+      if (request.method() === 'POST') {
+        expect(request.postDataJSON()).toEqual({ kind: 'analysis' });
+        latest = 2;
+      }
+      const jobs = proposals.slice(0, latest).map(({ version }) => ({
+        ...run, kind: 'analysis', stage: 'analyse', status: 'succeeded',
+        id: 'analysis-' + version, framework_version: version,
+      }));
+      return request.method() === 'POST'
+        ? route.fulfill({ status: 202, json: jobs.at(-1) })
+        : route.fulfill({ json: { items: jobs } });
+    }
+    const version = Number(path.match(/\/frameworks\/(\d+)/)?.[1]);
+    if (version) {
+      if (path.endsWith('/approval')) {
+        active = version;
+        approvals.set(version, request.postDataJSON().rules);
+      }
+      return route.fulfill({ json: {
+        ...proposals[version - 1], approved: approvals.has(version), approved_rules: approvals.get(version),
+      } });
+    }
+    return route.abort();
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Shop/ }).click();
+  await expect(page.getByText(findings.reusable_helpers[0])).toBeVisible();
+  await expect(page.getByText(findings.conflicts[0])).toBeVisible();
+  await expect(page.getByText(findings.test_folders[0], { exact: true })).toBeVisible();
+  await page.getByLabel('Framework rules').fill('Use the shared sign-in helper.');
+  await page.getByRole('button', { name: 'Approve and continue' }).click();
+  await expect(page.getByRole('heading', { name: 'Active rules v1' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Use the shared sign-in helper.')).toBeVisible();
+  await page.getByRole('button', { name: 'Reanalyse repository' }).click();
+  await expect(page.getByRole('heading', { name: 'Review proposed rules v2' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Active rules v1' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Generate test|Create draft PR/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Approve and continue' }).click();
+  await expect(page.getByRole('heading', { name: 'Active rules v2' })).toBeVisible();
+  await page.getByText('View rules v1', { exact: true }).click();
+  await expect(page.getByText('Use the shared sign-in helper.')).toBeVisible();
+});
+
 async function login(page: Page) {
   await page.route('**/api/v1/auth/session', (route) => route.fulfill({ json: session }));
   await page.goto('/');
@@ -459,3 +529,225 @@ test('validation rejection shows source location and correction as plain text', 
   await expect(explanation).toHaveCSS('white-space', 'pre-wrap');
   await expect(page.getByRole('link', { name: 'Review draft PR' })).toHaveCount(0);
 });
+
+test('hosted pilot signs in by email and connects a repository with Azure settings', async ({ page }) => {
+  let signedIn = false;
+  await page.route('**/api/v1/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/auth/mode')) return route.fulfill({ json: { mode: 'email' } });
+    if (path.endsWith('/auth/session')) return route.fulfill(signedIn
+      ? { json: { email_signin: true, login: 'colleague@example.org', csrf_token: 'csrf' } }
+      : signedOut);
+    if (path.endsWith('/auth/email/start')) {
+      expect(request.postDataJSON()).toEqual({ email: 'colleague@example.org' });
+      signedIn = true;
+      return route.fulfill({ status: 204 });
+    }
+    if (path.endsWith('/capabilities')) return route.fulfill({ json: capabilities });
+    if (path.endsWith('/projects')) return route.fulfill({ json: { items: [] } });
+    if (path.endsWith('/ai/test')) {
+      expect(request.headers()['x-csrf-token']).toBe('csrf');
+      expect(request.postDataJSON().provider).toBe('azure_openai');
+      expect(request.postDataJSON()).not.toHaveProperty('github_token');
+      return route.fulfill({ status: 204 });
+    }
+    if (path.endsWith('/projects/hosted')) {
+      expect(request.postDataJSON()).toEqual({
+        name: 'Shop', repository_url: repo.repository_url, github_token: 'github_pat_fixture',
+        base_branch: 'main', ai: {
+          provider: 'azure_openai', model: 'team-model', endpoint: 'https://fixture.openai.azure.com',
+          api_key: 'temporary-provider-key',
+        },
+      });
+      return route.fulfill({ status: 201, json: { ...repo, github_access: 'token' } });
+    }
+    if (path.endsWith('/shop')) return route.fulfill({ json: { ...repo, github_access: 'token' } });
+    if (path.endsWith('/jobs')) return route.fulfill({ json: { items: [] } });
+    return route.abort();
+  });
+  await page.goto('/');
+  await page.getByLabel('Email address').fill('colleague@example.org');
+  await page.getByRole('button', { name: 'Send sign-in link' }).click();
+  await expect(page.getByText(/check your inbox/)).toBeVisible();
+  // The backend callback is tested separately; simulate the return with a cookie session.
+  await page.reload();
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(page.getByRole('button', { name: 'Install GitHub App' })).toHaveCount(0);
+  await page.getByLabel('AI provider').selectOption('azure_openai');
+  await page.getByLabel('Azure resource endpoint').fill('https://fixture.openai.azure.com');
+  await page.getByLabel('Deployment name').fill('team-model');
+  await page.getByLabel('AI API key').fill('temporary-provider-key');
+  await page.getByRole('button', { name: 'Test AI connection' }).click();
+  await expect(page.getByText('AI connection verified.')).toBeVisible();
+  await page.getByLabel('Project name').fill('Shop');
+  await page.getByLabel('GitHub repository URL').fill(repo.repository_url);
+  await page.getByLabel('Base branch').fill('main');
+  await page.getByLabel('GitHub token').fill('github_pat_fixture');
+  await page.getByRole('button', { name: 'Connect project' }).click();
+  await expect(page.getByRole('heading', { name: 'Shop' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Analyse repository' })).toBeEnabled();
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.body.innerHTML])))
+    .not.toMatch(/github_pat_fixture|temporary-provider-key/);
+});
+
+test('hosted batch verifies all selected files and restores blocked results after reload', async ({ page }) => {
+  const project = { ...repo, github_access: 'token', latest_version: 1, active_version: 1 };
+  const waiting = {
+    id: 'batch1', project_id: project.id, framework_version: 1, status: 'queued', stage: 'pending',
+    created_at: repo.created_at,
+    results: [{ name: 'login.feature', status: 'pending' }, { name: 'logout.txt', status: 'pending' }],
+  };
+  const blocked = {
+    ...waiting, status: 'blocked', stage: 'verify',
+    summary: 'At least one file could not be verified. The entire batch is blocked.',
+    results: [
+      { name: 'login.feature', status: 'passed', mapping: { Dashboard: 'Signs in' } },
+      { name: 'logout.txt', status: 'blocked', summary: 'State the expected result explicitly.' },
+    ],
+  };
+  let submitted = false;
+  let completed = false;
+  await page.route('**/api/v1/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/session')) return route.fulfill({
+      json: { email_signin: true, login: 'colleague@example.org', csrf_token: 'csrf' },
+    });
+    if (path.endsWith('/capabilities')) return route.fulfill({ json: capabilities });
+    if (path.endsWith('/projects')) return route.fulfill({ json: { items: [project] } });
+    if (path.endsWith('/shop')) return route.fulfill({ json: project });
+    if (path.endsWith('/jobs')) return route.fulfill({ json: { items: [] } });
+    if (path.endsWith('/frameworks/1')) return route.fulfill({
+      json: { ...draft, version: 1, approved: true, approved_rules: 'Use the shared page object.' },
+    });
+    if (path.endsWith('/batches')) {
+      if (request.method() === 'POST') {
+        expect(request.headers()['x-csrf-token']).toBe('csrf');
+        expect(request.headers()['idempotency-key']).toBeTruthy();
+        expect(request.postDataJSON()).toEqual({
+          framework_version: 1, staging_url: 'https://staging.example.org/',
+          credentials: { username: 'test-user', password: 'private-staging-value' },
+          files: [
+            { name: 'login.feature', text: 'Feature: Login' },
+            { name: 'logout.txt', text: 'Click logout.' },
+          ],
+        });
+        submitted = true;
+        return route.fulfill({ status: 202, json: waiting });
+      }
+      return route.fulfill({ json: { items: submitted ? [completed ? blocked : waiting] : [] } });
+    }
+    if (path.endsWith('/batches/batch1')) {
+      completed = true;
+      return route.fulfill({ json: blocked });
+    }
+    return route.abort();
+  });
+  await page.goto('/?project=shop');
+  const input = page.getByLabel('Test files');
+  const loginFile = { name: 'login.feature', mimeType: 'text/plain', buffer: Buffer.from('Feature: Login') };
+  await input.setInputFiles(loginFile);
+  await expect(page.getByRole('button', { name: 'Verify batch' })).toBeEnabled();
+  await input.setInputFiles([loginFile, { ...loginFile, name: 'LOGIN.FEATURE' }]);
+  await expect(page.locator('main [role=alert]')).toContainText('uniquely named');
+  await expect(page.getByRole('button', { name: 'Verify batch' })).toBeDisabled();
+  await input.setInputFiles([loginFile, {
+    name: 'logout.txt', mimeType: 'text/plain', buffer: Buffer.from('Click logout.'),
+  }]);
+  await page.getByLabel('Approved staging URL').fill('https://staging.example.org/');
+  await page.getByLabel('Test username').fill('test-user');
+  await page.getByLabel('Test password').fill('private-staging-value');
+  await page.getByRole('button', { name: 'Verify batch' }).click();
+  await expect(page.getByLabel('Test password')).toHaveValue('');
+  await expect(page.getByText(blocked.summary)).toBeVisible();
+  await expect(page.getByText('State the expected result explicitly.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create draft PR' })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(blocked.summary)).toBeVisible();
+  await expect(page.getByLabel('Test password')).toHaveValue('');
+});
+
+for (const mode of ['new', 'stale', 'retry']) {
+  test('review publication: ' + mode, async ({ page }) => {
+    const stale = mode === 'stale';
+    const retry = mode === 'retry';
+    const failed = '00000000-0000-0000-0000-000000000001';
+    const base = 'a'.repeat(40);
+    const newBase = 'b'.repeat(40);
+    const digest = 'd'.repeat(64);
+    const pr = 'https://github.com/example/shop/pull/7';
+    const project = { ...repo, github_access: 'token', latest_version: 1, active_version: 1 };
+    const results = [{ name: 'login.feature', status: 'passed', mapping: { Dashboard: 'Signs in' } }];
+    const batch = {
+      id: 'reviewed', project_id: project.id, framework_version: 1, status: 'ready_for_review',
+      stage: 'verify', created_at: repo.created_at, results, base_sha: base, digest,
+      ...(retry ? { publication: { id: failed, status: 'failed', summary: 'Reconnect GitHub.' } } : {}),
+    };
+    let requests = 0;
+    await page.route('**/api/v1/**', (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/session')) return route.fulfill({
+        json: { email_signin: true, login: 'colleague@example.org', csrf_token: 'csrf' },
+      });
+      if (path.endsWith('/capabilities')) return route.fulfill({ json: capabilities });
+      if (path.endsWith('/projects')) return route.fulfill({ json: { items: [project] } });
+      if (path.endsWith('/shop')) return route.fulfill({ json: project });
+      if (path.endsWith('/jobs')) return route.fulfill({ json: { items: [] } });
+      if (path.endsWith('/frameworks/1')) return route.fulfill({
+        json: { ...draft, version: 1, approved: true, approved_rules: 'Use the shared helper.' },
+      });
+      const published = { ...batch, publication: { status: 'published', pr_url: pr } };
+      if (path.endsWith('/batches')) return route.fulfill({ json: { items: [requests ? published : batch] } });
+      if (path.endsWith('/batches/reviewed')) return route.fulfill({ json: published });
+      if (path.endsWith('/base-status')) return route.fulfill({ json: {
+        base_sha: base, current_base_sha: newBase,
+      } });
+      if (path.endsWith('/review')) return route.fulfill({ json: {
+        ...batch, current_base_sha: stale ? newBase : base, summary: '2 Playwright tests passed.',
+        test_result: 'passed', tests: ['tests/login.spec.ts'], reused: ['LoginPage'], files: [
+          {
+            path: 'tests/login.spec.ts', added: false, before: 'old test\n', after: 'reviewed test\n',
+            edits: [{ kind: 'replace', before_start: 0, before_end: 1, after_start: 0, after_end: 1 }],
+          },
+          {
+            path: 'tests/auth/extra.spec.ts', added: true, before: '', after: 'new test\n',
+            edits: [{ kind: 'insert', before_start: 0, before_end: 0, after_start: 0, after_end: 1 }],
+          },
+        ],
+      } });
+      if (path.endsWith('/publish')) {
+        requests++;
+        expect(request.method()).toBe('POST');
+        expect(request.headers()['x-csrf-token']).toBe('csrf');
+        expect(request.headers()['idempotency-key']).toBeTruthy();
+        expect(request.postDataJSON()).toEqual({ digest, ...(retry ? { retry_of: failed } : {}) });
+        return route.fulfill({ status: 202, json: { ...batch, publication: { status: 'queued' } } });
+      }
+      return route.abort();
+    });
+    await page.goto('/?project=shop');
+    await page.getByRole('button', { name: 'Review changes' }).click();
+    const review = page.getByRole('dialog', { name: 'Review changes' });
+    await expect(review.getByRole('table').getByText('old test')).toBeVisible();
+    await expect(review.getByRole('table').getByText('reviewed test')).toBeVisible();
+    await expect(review.getByRole('table').getByRole('cell', { name: '1', exact: true })).toHaveCount(2);
+    await review.getByRole('button', { name: /extra.spec.ts/ }).click();
+    await expect(review.getByRole('table').getByText('new test')).toBeVisible();
+    expect(requests).toBe(0);
+    const create = review.getByRole('button', { name: retry ? 'Retry draft PR' : 'Create draft PR' });
+    if (stale) {
+      await expect(create).toBeDisabled();
+      await expect(review.getByRole('alert')).toContainText('Upload and verify a new batch');
+    } else {
+      await create.click();
+      await expect(review.getByRole('link', { name: 'Open draft PR' })).toHaveAttribute('href', pr);
+      await expect(review.getByRole('alert')).toContainText('before marking this draft ready');
+      expect(requests).toBe(1);
+      await page.reload();
+      await expect(page.getByRole('link', { name: 'Open draft PR' })).toHaveAttribute('href', pr);
+      expect(requests).toBe(1);
+    }
+  });
+}

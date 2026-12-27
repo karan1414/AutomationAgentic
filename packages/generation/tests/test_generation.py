@@ -180,3 +180,13 @@ def test_empty_snapshot_waits_for_render_before_planning(monkeypatch):
     assert len(model.prompts) == 1
     payload = json.loads(model.prompts[0].split("\nInput: ")[1])
     assert payload["tree"].strip() == '- heading "Login"'
+
+
+def test_hosted_text_preserves_every_explicit_outcome_without_a_model():
+    filename = "login.txt"
+    scenario = Scenario("test_case", "Sign in.\n\nExpected: The Dashboard heading is visible.\nExpected: I see Welcome.", filename)
+    cases = parse_cases(scenario, Scripted([]))
+    assert cases[0]["steps"] == ["Sign in."]
+    assert cases[0]["outcomes"] == ["The Dashboard heading is visible.", "I see Welcome."]
+    with pytest.raises(Failure, match="Expected:"):
+        parse_cases(Scenario("test_case", "Sign in and check.", filename), Scripted([]))

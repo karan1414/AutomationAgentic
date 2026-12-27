@@ -4,10 +4,11 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
-from packages.core import Scenario, Snapshot
+from packages.core import AnalysisResult, RepositoryFindings, Scenario, Snapshot
 from packages.core.test_policy import RESTRICTIONS
 
 from . import Hermes
@@ -67,6 +68,10 @@ BATCH = 36_000
 
 class Rules(BaseModel):
     text: str = Field(min_length=1, max_length=12_000)
+    framework: str = Field(min_length=1, max_length=400)
+    test_folders: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(max_length=20)
+    reusable_helpers: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(max_length=30)
+    conflicts: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(max_length=20)
 
 
 def terms(text: str) -> set[str]:
@@ -160,24 +165,38 @@ def inventory(root: Path, model: Hermes, query: str = "") -> tuple[list[str], st
     return batches, "; ".join(f"{k}: {v}" for k, v in sorted(stats.items()))
 
 
-def analyse(snapshot: Snapshot, model: Hermes) -> str:
+def analyse(snapshot: Snapshot, model: Hermes) -> AnalysisResult:
     batches, coverage = inventory(snapshot.root, model)
     prompt = (
-        "Propose short editable project rules. Cite paths and symbols for observed test folders, "
-        "naming, helpers, imports, locators, assertions, dependencies and checks. Separate "
-        "recommendations from evidence. Prioritise configuration, identify conflicts and gaps. "
-        "If no existing suite is evident recommend a NEW Playwright Test TypeScript setup. "
+        "Report observed facts separately from the editable rules in text. Describe the observed "
+        "framework and language, or say no framework was found in the scanned files. List observed "
+        "test folders. For each reusable helper, cite its repository-relative path and symbol. "
+        "List conflicting conventions or unsupported patterns with the path where each was found. "
+        "Use empty lists when nothing was found; do not put recommendations in the findings. "
+        "In the rules, prioritise configuration and recommend how to write tests. If no existing "
+        "suite is evident, recommend a NEW Playwright Test TypeScript setup in the rules only. "
         "Do not invent files, commands or observations. " + RESTRICTIONS
     )
-    parts = [model.ask(prompt, {"source": batch}, Rules).text for batch in batches or [""]]
-    rules = (
+    parts = [model.ask(prompt, {"source": batch}, Rules) for batch in batches or [""]]
+    result = (
         parts[0]
         if len(parts) == 1
         else model.ask(
-            prompt + " Consolidate these partial reports.", {"reports": parts}, Rules
-        ).text
+            prompt + " Consolidate these partial reports and remove duplicate findings.",
+            {"reports": [part.model_dump() for part in parts]},
+            Rules,
+        )
     )
-    return model.clean(f"{rules}\n\n{RESTRICTIONS}\nScan of {snapshot.sha}: {coverage}.")
+    return AnalysisResult(
+        model.clean(f"{result.text}\n\n{RESTRICTIONS}"),
+        RepositoryFindings(
+            framework=model.clean(result.framework),
+            test_folders=[model.clean(item) for item in result.test_folders],
+            reusable_helpers=[model.clean(item) for item in result.reusable_helpers],
+            conflicts=[model.clean(item) for item in result.conflicts],
+            scan_coverage=coverage,
+        ),
+    )
 
 
 def retrieve(snapshot: Snapshot, rules: str, scenario: Scenario, model: Hermes) -> str:

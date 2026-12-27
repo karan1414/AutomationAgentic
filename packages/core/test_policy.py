@@ -7,6 +7,7 @@ DISABLED_CHECKS = re.compile(
     r"\b(?:test|it|describe)(?:\.describe)?\s*\.\s*(?:" + "|".join(MODIFIERS) + r")\b|\.catch\s*\("
 )
 SUPPRESSIONS = re.compile(r"@ts-(?:ignore|nocheck)|eslint-disable")
+COVERAGE_REPAIR = "Targeted coverage correction"
 
 RESTRICTIONS = """Required execution restrictions (override conflicting project recommendations):
 - If credentials are missing, throw a clear error. Never skip the test.

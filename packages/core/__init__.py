@@ -3,9 +3,25 @@
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
+
+COVERAGE_VERSION = 1
+
+
+def outcome_markers(filename: str, outcomes: list[str]) -> dict[str, str]:
+    return {
+        outcome: "coverage:" + hashlib.sha256(json.dumps([filename, index]).encode()).hexdigest()[:24]
+        for index, outcome in enumerate(outcomes)
+    }
+
+
+def review_digest(artifact: dict) -> str:
+    """Identify the exact files, outcomes, and source version selected for review."""
+    return hashlib.sha256(
+        json.dumps(artifact, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 class Failure(Exception):
@@ -29,9 +45,25 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
+class RepositoryFindings:
+    framework: str
+    test_folders: list[str]
+    reusable_helpers: list[str]
+    conflicts: list[str]
+    scan_coverage: str
+
+
+@dataclass(frozen=True)
+class AnalysisResult:
+    proposed_rules: str
+    findings: RepositoryFindings
+
+
+@dataclass(frozen=True)
 class Scenario:
     input_type: str
     input_text: str
+    filename: str = ""
 
 
 @dataclass(frozen=True)
@@ -39,6 +71,7 @@ class Evidence:
     steps: list[str]
     locators: list[str]
     outcomes: list[str]
+    coverage: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -59,6 +92,7 @@ class Report:
     summary: str
     diagnostics: str = ""
     executed: int = 0
+    failed_titles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,7 +103,7 @@ class Publication:
 
 
 class Intelligence(Protocol):
-    def analyse(self, snapshot: Snapshot) -> str: ...
+    def analyse(self, snapshot: Snapshot) -> AnalysisResult: ...
     def retrieve(self, snapshot: Snapshot, rules: str, scenario: Scenario) -> str: ...
     def inspect(self, scenario: Scenario, candidates: str) -> Evidence: ...
     def generate(
@@ -113,5 +147,10 @@ class JobStore(Protocol):
     def renew(self, job: dict) -> bool: ...
     def update(self, job: dict, **fields) -> None: ...
     def finish(self, job: dict, status: str, **fields) -> None: ...
-    def propose(self, job: dict, rules: str) -> None: ...
+    def propose(self, job: dict, rules: str, findings: RepositoryFindings | None = None) -> None: ...
     def queued(self) -> list[str]: ...
+    def record_batch(self, job: dict, results: list[dict]) -> None: ...
+    def finish_batch(
+        self, job: dict, results: list[dict], summary: str,
+        artifact: dict | None, digest: str | None,
+    ) -> None: ...

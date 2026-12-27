@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,9 +11,10 @@ import {
   Plus,
   ShieldCheck,
 } from 'lucide-react';
-import { client, message, readSession, type Capabilities, type Client, type Project } from '../api';
+import { client, message, readSession, readSignInMode, requestEmailLink, type Capabilities, type Client, type Project } from '../api';
 import { setupReturn } from './github';
 import { ConnectForm } from './settings';
+import { HostedConnect } from './hosted-settings';
 import { Workspace } from './workspace';
 import { Blueprint } from './blueprint';
 
@@ -33,6 +34,8 @@ type WorkspaceSession = { login: string; api: Client; capabilities: Capabilities
 function loginError(code: string | null) {
   switch (code) {
     case null: return '';
+    case 'email_expired': return 'This link expired or was opened in a different browser. Request a new link.';
+    case 'email_forbidden': return 'This email address is not invited to the workspace.';
     case 'denied': return 'GitHub sign-in was cancelled. You can try again when you’re ready.';
     case 'expired': return 'Your sign-in link expired. Start again with GitHub.';
     case 'forbidden': return 'This GitHub account does not have workspace access. Contact your administrator.';
@@ -49,6 +52,7 @@ export default function Home() {
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [mode, setMode] = useState<'email' | 'github'>('github');
   const epoch = useRef(0);
 
   function clearSession(reason = '') {
@@ -76,14 +80,20 @@ export default function Home() {
           window.history.replaceState(null, '', '/');
           setError(loginError(authError));
         }
-        if (!identity) return;
+        if (!identity) {
+          const signInMode = await readSignInMode(controller.signal);
+          if (attempt === epoch.current) setMode(signInMode);
+          return;
+        }
+        if (identity.email_signin) setMode('email');
         const api = client(identity.csrf_token, () => {
           if (attempt === epoch.current)
             clearSession('Your session expired or changed. Please sign in again.');
-        }, identity.demo === true);
+        }, identity.demo === true, identity.email_signin === true);
         const [capabilities, projects] = await Promise.all([api.capabilities(), api.projects()]);
         if (attempt !== epoch.current) return;
         setSession({ login: identity.login, api, projects, capabilities });
+        if (api.hosted) setSelected(projects.find((item) => item.id === params.get('project')));
         if (installation) {
           window.history.replaceState(null, '', '/');
           const resume = sessionStorage.getItem(setupReturn);
@@ -134,12 +144,14 @@ export default function Home() {
           <div className="stack loginPanel">
             <div>
               <h1>Sign in to your workspace</h1>
-              <p>Use your GitHub account to manage projects and review test runs.</p>
+              <p>{mode === 'email' ? 'We’ll email you a one-time sign-in link.' : 'Use your GitHub account to manage projects and review test runs.'}</p>
             </div>
             {error && <div role="alert">{error}</div>}
-            <a className="githubSignIn" href="/api/v1/auth/github/start">
-              <GitBranch aria-hidden="true" /> Continue with GitHub <ArrowRight aria-hidden="true" />
-            </a>
+            {mode === 'email' ? <EmailSignIn /> : (
+              <a className="githubSignIn" href="/api/v1/auth/github/start">
+                <GitBranch aria-hidden="true" /> Continue with GitHub <ArrowRight aria-hidden="true" />
+              </a>
+            )}
           </div>
           <small>
             <ShieldCheck size={16} /> You choose which repositories to connect after sign-in.
@@ -158,6 +170,7 @@ export default function Home() {
   const { api, capabilities, projects } = session;
   const sessionEpoch = epoch.current;
   function home() {
+    if (api.hosted) window.history.replaceState(null, '', '/');
     setSelected(undefined);
     setAdding(false);
     setError('');
@@ -170,6 +183,16 @@ export default function Home() {
       });
   }
 
+  function connected(item: Project) {
+    if (sessionEpoch === epoch.current) {
+      if (api.hosted) {
+        window.history.replaceState(null, '', '/?' + new URLSearchParams({ project: item.id }));
+      }
+      setSelected(item);
+      setNotice('');
+    }
+  }
+
   return (
     <>
       <header>
@@ -177,7 +200,7 @@ export default function Home() {
           <Brand />
           {api.demo ? <small>Local workspace · No login</small> : (
             <div className="actions account">
-              <small>@{session.login}</small>
+              <small>{api.hosted ? session.login : '@' + session.login}</small>
               <button className="quiet" onClick={logout} disabled={signingOut}>
                 <LogOut />
                 {signingOut ? 'Signing out…' : 'Sign out'}
@@ -197,16 +220,9 @@ export default function Home() {
         {selected ? (
           <Workspace key={selected.id} api={api} initial={selected} />
         ) : adding ? (
-          <ConnectForm
-            api={api}
-            capabilities={capabilities}
-            onConnect={(item) => {
-              if (sessionEpoch === epoch.current) {
-                setSelected(item);
-                setNotice('');
-              }
-            }}
-          />
+          api.hosted
+            ? <HostedConnect api={api} onConnect={connected} />
+            : <ConnectForm api={api} capabilities={capabilities} onConnect={connected} />
         ) : (
           <>
             <div className="row pageTitle">
@@ -237,7 +253,7 @@ export default function Home() {
                   <button
                     className="panel project"
                     key={project.id}
-                    onClick={() => setSelected(project)}
+                    onClick={() => connected(project)}
                   >
                     <span className="symbol">
                       <GitBranch />
@@ -266,5 +282,37 @@ export default function Home() {
         )}
       </main>
     </>
+  );
+}
+
+function EmailSignIn() {
+  const [pending, setPending] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [sent, setSent] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const email = String(new FormData(event.currentTarget).get('email')).trim();
+    setPending(true);
+    setFeedback('');
+    setSent(false);
+    try {
+      await requestEmailLink(email);
+      setSent(true);
+      setFeedback('If you’re invited, check your inbox and open the link in this browser.');
+    } catch (error) {
+      setFeedback(message(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form className="stack" onSubmit={submit}>
+      <label>Email address<input name="email" type="email" autoComplete="email" required /></label>
+      <button disabled={pending}>{pending ? 'Sending…' : 'Send sign-in link'}</button>
+      {feedback && <p role={sent ? 'status' : 'alert'}>{feedback}</p>}
+    </form>
   );
 }

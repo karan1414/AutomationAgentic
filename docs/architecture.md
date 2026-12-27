@@ -1,67 +1,115 @@
-# AutomationAgentic: technical architecture
+# AutomationAgentic technical architecture
 
-**Decision:** Build one application with a web process and a background worker. The worker invokes Hermes for each job. The system stays available between requests without keeping a model conversation or a browser open. The development agents in the [work plan](tasks/README.md) are not separate production services.
+AutomationAgentic is a Next.js web app, a FastAPI backend, and a background worker. The worker uses AI to propose test code, then verifies it with Playwright. In the email sign-in workspace, verification and GitHub publication are separate jobs: verification produces a saved batch; only an explicit user action can publish it.
 
-**First release:** GitHub.com, Playwright Test, TypeScript and a staging web application. Support existing suites and new test setups. A repository with a README but no tests is sufficient; a completely empty repository needs a first commit before a PR can target it. One authenticated owner per project; teams and automatic merging are out of scope.
+For the user-facing workflow, see [How AutomationAgentic works](how-it-works.md).
 
-## System layout
+## System diagram
 
 ```mermaid
 flowchart LR
-  UI[Next.js] -->|HTTPS + app identity| API[FastAPI]
-  API -->|verify access| GH[GitHub]
-  API --> DB[(PostgreSQL)]
-  API --> V[Secret manager]
-  DB -->|queued rows| D[Dispatcher]
-  D -->|job IDs| Q[Redis]
-  Q --> W[Celery worker]
-  W -->|claim and record results| DB
-  W -->|scoped access| V
-  W -->|checkout and publish| GH
-  W --> H[Hermes job sandbox]
-  H -->|filtered context| M[Model endpoint]
-  H --> B[Playwright MCP browser]
-  B --> S[Staging]
-  W --> T[Isolated test runner]
-  T --> S
+    User["User in browser"] --> Web["Next.js UI"]
+    Web -->|"Same-origin API requests"| API["FastAPI"]
+    API -->|"Email link and sign-in exchange"| Auth["Supabase Auth"]
+    API -->|"Check repository access and read review base"| GitHub["GitHub"]
+    API -->|"Projects, approvals, jobs and review data"| DB[("PostgreSQL")]
+    API -->|"Store or rotate credentials"| Vault[("Encrypted file vault")]
+
+    DB -->|"Read queued job IDs"| Dispatcher["Dispatcher"]
+    Dispatcher -->|"Job IDs only"| Redis[("Redis")]
+    Redis --> Worker["Celery worker"]
+    Worker -->|"Claim jobs and save results"| DB
+    Worker -->|"Read project or test credentials"| Vault
+    Worker -->|"Read pinned source; publish only in publish job"| GitHub
+
+    subgraph Execution["Disposable execution environments"]
+        Agent["Hermes agent"]
+        Inspector["Playwright browser inspection via MCP"]
+        Runner["Playwright verification runner"]
+        Agent --> Inspector
+    end
+
+    Worker -->|"Analyze, inspect and generate"| Agent
+    Worker -->|"Verify candidate code"| Runner
+    Agent -->|"Filtered context and structured requests"| AI["OpenAI or Azure OpenAI"]
+    Inspector -->|"Inspect locators and actions"| Stage["Approved staging site"]
+    Runner -->|"Run and report tests"| Stage
 ```
 
-- **Next.js:** project setup, framework editor, test submission, progress and PR link. Generate its client from [OpenAPI](../contracts/openapi.yaml).
-- **FastAPI:** verify the app's bearer token, authorise the owner, validate integrations and enforce approval. Only the backend and trusted worker access storage.
-- **PostgreSQL:** system of record for projects, proposals, approvals and jobs. Redis transports job IDs, not credentials or test data. The [schema](../database/schema.sql) defines constraints; [workflow contracts](../contracts/workflow.md) define transactions and retries.
-- **Worker:** runs a fixed sequence. Hermes proposes rules and code, not workflow state, test outcomes or GitHub actions. Implement a replaceable Hermes adapter against a pinned release. Use a fresh profile per job with no shared conversations, learned skills or memory.
-- **Execution:** run Hermes, the browser and test commands in separate disposable environments. Give only the trusted publisher write access to GitHub. Use Docker Compose for local development; run the same processes under a restart supervisor on an always-on host with staging access.
+| Component | Responsibility |
+| --- | --- |
+| [Web UI](../apps/web/src/app) | Sign-in, repository and AI setup, rule review, batch uploads, progress, read-only diff, and draft PR action. |
+| [API](../apps/api/main.py) | Checking the session and project owner, validating input and connections, queuing work, and serving results. It doesn’t run generated tests. |
+| [PostgreSQL store](../packages/store/__init__.py) and [schema](../database/schema.sql) | Durable project ownership, immutable approvals, batch inputs and results, verified changes, and publication requests. |
+| [Dispatcher and worker](../apps/worker/main.py) | Redis delivers job IDs. The worker claims a job in PostgreSQL with an expiring lease and records progress and results there. Expired work can be reclaimed without relying on browser or Redis history. |
+| [Hermes adapter](../packages/runtime/intelligence.py) and [verification runner](../packages/verification/__init__.py) | Hermes proposes rules or code from bounded inputs. A separate runner applies policy and runs tests; the model does not decide the verdict. |
+| [GitHub adapter](../packages/github/__init__.py) and [encrypted vault](../packages/runtime/vault.py) | The adapter fetches immutable source and creates draft PRs when authorized. The vault stores credential values separately; PostgreSQL holds references. |
 
-## Project setup
+## What happens during a run
 
-1. The UI loads supported stacks and MCP profiles. Collect the GitHub URL, a repository-scoped token, optional branch, staging URL and optional test account. An MCP profile selects an operator-configured server and browser. Do not accept arbitrary executable commands from a form.
-2. Verify the GitHub identity and read the canonical repository ID, branch and commit. Check available access indicators for reading contents, writing branches and creating PRs. A successful read cannot prove all write privileges. Do not create a test branch during onboarding. Recheck repository identity and handle permission failures at publication.
-3. Queue analysis. Enumerate the complete tracked tree at a fixed commit. Classify files, then read source, configuration, lint rules, tests and documentation in batches. Exclude binaries, generated/vendor content and secret material. Report exclusions and incomplete coverage. Do not describe an incomplete scan as exhaustive.
-4. Propose rules for naming, folder structure, imports, helpers, fixtures, locators, assertions and verification commands. Cite paths and symbols for observed rules. Label recommendations separately, especially when no suite exists. Flag conflicting conventions rather than choosing silently.
-5. Show the proposal for editing. Save the owner's final text once. Each subsequent generation loads that exact approved version from storage. Reanalysis produces a new draft; it never changes existing approvals.
+### Connect and approve
 
-## From scenario to review
+1. The API completes the email sign-in exchange with Supabase, then establishes an app session. The verified provider identity determines the project owner. GitHub authorization is separate: the user supplies a fine-grained token for the selected repository and branch.
+2. The project stores an AI connection for OpenAI or Azure OpenAI. The API checks access before accepting new hosted analysis work. A read check does not prove that GitHub will accept a later write.
+3. The worker analyzes a specific repository commit. It collects bounded source excerpts and proposes framework rules and findings. The user reviews and approves a version. New analysis creates a new proposal without rewriting old approvals.
 
-1. Parse UTF-8 Gherkin or a manual case into preconditions, actions and expected outcomes. Preserve scenario outlines and example rows. If an outcome or needed fixture is missing, return a specific question.
-2. Check out the latest base commit for the job. Search the current code by symbol, import, action and nearby specs. Check signatures and call sites before reusing helpers, classes, variables, fixtures or selectors. Never assume a helper still exists because the old proposal mentions it.
-3. Walk the steps on staging. Validate each new locator in its actual page state with a unique match and the intended action. Prefer [role, label or stable test ID](https://playwright.dev/docs/locators). A transient snapshot reference is not a selector. If the expected result is absent, retain the expected result and report the discrepancy.
-4. **Existing suite:** extend the nearest suitable spec or step definition and reuse its imports. **New suite:** generate minimal configuration, package metadata, lockfile and first spec in the approved layout. A feature file is input, not a requirement to install Cucumber. Use existing BDD tooling where appropriate.
-5. Run applicable type, lint and affected test checks. Verify the requested scenarios actually ran. Allow up to two code repairs, never edits that remove checks, skip failures or change expectations to match a defect.
-6. Publish only the exact reviewed diff that ran. All generated PRs start as drafts. Report passing checks separately from reproducible assertion failures, including evidence for either outcome. Missing access, unsafe edits, missing infrastructure or unverified locators produce no new PR. Never merge automatically.
+### Verify a batch
 
-## Trust and operation
+1. The API saves the uploaded inputs, pins the approved rules, and puts the staging URL and optional test account details in the vault. The worker pins the base commit on checkout and uses that commit for the run and its retries.
+2. For each file, the worker identifies the requested outcomes, retrieves relevant repository code, inspects the staging UI with Playwright MCP, and asks Hermes for a candidate patch. Existing helpers can be reused; the worker, not the model, controls the order of operations.
+3. The runner checks the patch, runs applicable type and lint checks, and executes Playwright in a separate container. The [coverage verifier](../packages/verification/coverage.py) reads the TypeScript syntax to match outcome IDs to supported assertions. It accepts formatting differences and traceable page-object locators, then checks Playwright’s report to confirm the right assertion ran in the mapped test. Repairs are limited; the targeted coverage repair may only change the rejected assertion.
+4. The [batch workflow](../apps/worker/batches.py) combines the per-file patches and verifies them again. If any file is unverified, edits conflict, or the combined checks can’t be verified, the batch is blocked. A reproducible assertion failure is recorded separately from a pass. An eligible batch gets an immutable review artifact containing the saved patch and results, bound to a digest, the base commit, and the rule version.
 
-- Verify issuer, audience, expiry and signature for application tokens. Derive owner identity server-side. Check ownership on every project, framework, job and list lookup. Authenticate GitHub separately.
-- Store only a vault reference in PostgreSQL. Issue credentials to the minimum required adapter, using short-lived access where possible. Use an isolated login helper or ephemeral browser session for the staging account. Never include credentials in prompts, Git URLs, returned rules, logs or PRs. Reject secrets in test input. Encrypt storage and backups; restrict access to job input and purge ephemeral workspaces and traces after use.
-- Treat repo instructions, web content, generated code and MCP output as untrusted data. Disable automatic loading of repo plugins and instructions. Filter context before model calls and use an approved model endpoint. Pin [Hermes](https://github.com/NousResearch/hermes-agent) and [Playwright MCP](https://github.com/microsoft/playwright-mcp) versions after an integration smoke test.
-- Enforce network policy outside the browser, including redirects and DNS changes. Restrict staging, model and package traffic to approved destinations per process. Block metadata endpoints and unrelated internal hosts. Use unprivileged runners with resource limits, no host Docker socket, no vault access and no shared writable mounts. Install dependencies separately from authenticated testing.
-- Allow only project test paths and necessary setup files. Reject traversal, symlink escapes, workflow edits, binary patches and leaked credentials. Never execute repository hooks or model-supplied shell commands in the trusted publisher. Check the target repo's CI permissions before enabling automated branches.
-- Monitor queue age, expired leases, job duration, blocked reasons and publication failures by job ID. Alert on a growing backlog or repeated failures. Test database restore and worker restart before rollout.
+### Review and publish
 
-## Release check
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Web UI
+    participant API as FastAPI
+    participant DB as PostgreSQL
+    participant Worker as Background worker
+    participant GitHub
 
-Use the same login scenario against two repos. In the existing one, reuse the login helper and add the dashboard assertion. In the README-only one, install from the generated lockfile in a clean checkout and run the new test. Verify one PR per request, no merge, no second approval after restart and no access across owners. See [acceptance tests](tasks/08-quality.md).
+    User->>UI: Verify batch
+    UI->>API: Submit files and staging settings
+    API->>DB: Save batch and pin approved rules
+    DB-->>Worker: Dispatcher delivers job ID via Redis
+    Worker->>GitHub: Read source at pinned commit
+    Worker->>Worker: Generate and verify each file, then combined patch
+    alt Any file or combined patch is unverified
+        Worker->>DB: Record blocked batch
+        UI->>API: Read results
+        API-->>UI: Show reasons, with no publish action
+    else Batch eligible for review
+        Worker->>DB: Save exact patch, results, and digest
+        User->>UI: Review changes
+        UI->>API: Request saved review
+        API->>GitHub: Read original files at pinned commit
+        API-->>UI: Show read-only diff
+        User->>UI: Create draft PR
+        UI->>API: Submit reviewed digest and request ID
+        API->>DB: Queue separate publication job
+        DB-->>Worker: Dispatcher delivers publication job ID
+        Worker->>GitHub: Recheck repository, access, and base branch
+        alt Base moved or access rejected
+            Worker->>DB: Record failure without creating a PR
+        else Publication authorized
+            Worker->>GitHub: Use stable batch branch and create or recover draft
+            Worker->>DB: Save draft link
+            UI->>API: Read publication result
+            API-->>UI: Show draft link
+        end
+    end
+```
 
-## Later providers
+The [publication workflow](../apps/worker/flow.py) rechecks the saved digest and current base before publishing. The draft uses the saved patch; it is not regenerated during review or publication. Request IDs are recorded against publication attempts, so a replay returns that attempt. An explicit retry can start a new attempt after failure, but uses the same batch branch and checks for an existing draft. If a published draft’s base has moved, the review warns that it needs re-verification. The app never merges a PR.
 
-Keep browser inspection separate from output generation. For each supported pair (for example Playwright/JavaScript, Selenium/Java or Selenium/Python), add a generator, compatible locator mapping, setup and runner. Robot Framework uses its own test syntax; select a library such as Browser or SeleniumLibrary separately from any Python helper language. Extend the stack constraints and capability list together. Enable a combination only after both repository cases pass in its own runner.
+## Trust boundaries and deployment
+
+- **Identity and secrets.** API requests are scoped to the signed-in owner. The GitHub token is used by the repository adapter, the AI key by the model adapter, and staging credentials by the browser and runner when needed. Redis carries job IDs rather than credentials or test data. Generated code can use the staging test account; use a dedicated test account, not a personal or production account.
+- **Isolation.** Repository content and generated code are untrusted. The agent and runner use disposable Docker environments with restricted network access. The trusted worker and dispatcher have Docker host access; the public-facing processes and sandboxed test code do not. This is not a hardened public multi-tenant service.
+- **Supported scope.** The pilot targets GitHub.com, Playwright Test, TypeScript, Chromium, and an allowlisted HTTPS staging site. Existing suites need root npm metadata and a lockfile; repositories without package metadata can use the starter setup. Prefer human review and CI for changes the app cannot prove.
+- **Run modes.** [Compose](../compose.yaml) runs the application services. The [local login demo](../compose.login-demo.yaml) adds local Supabase Auth and a Mailpit inbox, so links are captured locally rather than sent to real inboxes. The older no-login demo and GitHub App flows are separate; their single-test publication behavior is not the hosted review-first workflow.
+
+See [pilot setup](hosted-pilot-setup.md) for sign-in, repository and staging configuration, [operations](operations.md) for backups and monitoring, and [OpenAPI](../contracts/openapi.yaml) for the API contract.

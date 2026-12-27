@@ -1,0 +1,71 @@
+# Loopback-only demo. Use with compose.yaml and the ignored local credentials file.
+services:
+  api:
+    environment:
+      PUBLIC_ORIGIN: http://127.0.0.1:${WEB_PORT:-3030}
+      LOCAL_DEMO: "0"
+      ALLOW_LOCAL_BEARER: "0"
+      GITHUB_APP_ENABLED: "0"
+      EMAIL_AUTH_URL: http://pilot-auth:9999
+      EMAIL_AUTH_LOCAL: "1"
+      EMAIL_AUTH_KEY: local-demo
+      EMAIL_ALLOWED_USERS: demo@example.test,second@example.test
+    depends_on:
+      pilot-auth:
+        condition: service_healthy
+  worker:
+    environment:
+      LOCAL_DEMO: "0"
+      GITHUB_APP_ENABLED: "0"
+      EMAIL_AUTH_URL: http://pilot-auth:9999
+  pilot-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pilot_auth
+      POSTGRES_PASSWORD: ${PILOT_DB_PASSWORD:?run make login-demo}
+      POSTGRES_DB: pilot_auth
+    volumes:
+      - login-demo-db:/var/lib/postgresql/data
+      - ./infra/local-auth-init.sql:/docker-entrypoint-initdb.d/01-auth.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pilot_auth"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  pilot-inbox:
+    image: axllent/mailpit:v1.27.8
+    ports: ["127.0.0.1:8025:8025"]
+  pilot-auth:
+    image: supabase/gotrue:v2.200.0
+    ports: ["127.0.0.1:54321:9999"]
+    depends_on:
+      pilot-db:
+        condition: service_healthy
+      pilot-inbox:
+        condition: service_started
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: http://127.0.0.1:54321
+      GOTRUE_SITE_URL: http://127.0.0.1:${WEB_PORT:-3030}
+      GOTRUE_URI_ALLOW_LIST: http://127.0.0.1:${WEB_PORT:-3030}/api/v1/auth/email/callback
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://pilot_auth:${PILOT_DB_PASSWORD}@pilot-db:5432/pilot_auth?search_path=auth
+      GOTRUE_JWT_SECRET: ${PILOT_AUTH_SIGNING_KEY:?run make login-demo}
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: "false"
+      GOTRUE_SMTP_ADMIN_EMAIL: noreply@example.test
+      GOTRUE_SMTP_HOST: pilot-inbox
+      GOTRUE_SMTP_PORT: "1025"
+      GOTRUE_SMTP_SENDER_NAME: AutomationAgentic local
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /verify
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:9999/health"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+volumes:
+  login-demo-db:

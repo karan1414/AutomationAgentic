@@ -2,6 +2,10 @@
 
 Turn a Gherkin feature or a plain-English test case into a Playwright TypeScript pull request. Hermes analyses the current repository and proposes code, Playwright MCP checks the staging UI, and an isolated runner verifies the change. The backend controls approval and publication. Nothing merges automatically.
 
+## Hosted pilot
+
+For passwordless email sign-in and project-specific AI credentials, see the [hosted pilot setup](docs/hosted-pilot-setup.md).
+
 ## Run locally
 
 Requires Docker with Compose v2, Make and Python 3 on a trusted development machine. Start Docker first. No local Hermes installation is needed. The first build downloads the pinned Hermes revision, Playwright, Node and Python dependencies.
@@ -50,6 +54,8 @@ Approved framework versions remain immutable; approve a corrected new version fo
 
 | Start here | What it defines |
 |---|---|
+| [Set up on a new computer](docs/new-system-setup.md) | Install, start the local email-login demo, and verify a first batch |
+| [How AutomationAgentic works](docs/how-it-works.md) | Plain-English walkthrough from sign-in to draft PR |
 | [Technical architecture](docs/architecture.md) | System diagram, project approval, test generation, deployment and security |
 | [OpenAPI 3.1](contracts/openapi.yaml) · [Workflow contracts](contracts/workflow.md) | HTTP requests and responses, internal calls, retries and PR recovery |
 | [PostgreSQL 16 schema](database/schema.sql) · [Database checks](database/verify.sql) | Project isolation, approval history, durable jobs and result views |

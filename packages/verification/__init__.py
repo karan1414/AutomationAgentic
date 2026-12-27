@@ -10,6 +10,7 @@ from packages.core import Evidence, Failure, Patch, Report, Snapshot
 from packages.core.safety import SECRET, check_text, safe_path
 from packages.runtime.sandbox import RUNNER, sandbox, upload
 
+from .coverage import REPORTER, assertion_locations, require_executed
 from .source import added_check, reject_source
 
 TEMPLATE = Path(__file__).parents[1] / "generation/template"
@@ -229,7 +230,7 @@ def evaluate(data, titles, code):
 
     visit(data)
     if data.get("errors") or not seen or any(len(seen.get(title, [])) != 1 for title in titles):
-        return "repair", 0, "Requested test titles missing, duplicated or not collected."
+        return "repair", 0, "Requested test titles missing, duplicated or not collected.", ()
     tests = [item for entries in seen.values() for item in entries]
     if any(
         t.get("expectedStatus") != "passed"
@@ -237,10 +238,10 @@ def evaluate(data, titles, code):
         or t["results"][-1]["status"] not in ("passed", "failed")
         for t in tests
     ):
-        return "fail", 0, "Skipped, incomplete or timed-out tests."
+        return "fail", 0, "Skipped, incomplete or timed-out tests.", ()
     failed = [t for t in tests if t["results"][-1]["status"] == "failed"]
     if not code and not failed:
-        return "pass", len(tests), f"{len(tests)} Playwright tests passed."
+        return "pass", len(tests), f"{len(tests)} Playwright tests passed.", ()
     if (
         code
         and failed
@@ -250,11 +251,16 @@ def evaluate(data, titles, code):
             for t in failed
         )
     ):
-        return "draft", len(tests), f"{len(failed)} of {len(tests)} tests failed assertions."
+        failed_titles = tuple(sorted(
+            title for title, entries in seen.items()
+            for test in entries if test["results"][-1]["status"] == "failed"
+        ))
+        return "draft", len(tests), f"{len(failed)} of {len(tests)} tests failed assertions.", failed_titles
     return (
         "repair",
         len(tests),
         "Playwright execution failed. Review actions and verified locators.",
+        (),
     )
 
 
@@ -266,6 +272,7 @@ class Runner:
     def verify(self, snapshot, patch, evidence):
         secrets = [v for k, v in self.credentials.items() if k != "username"]
         validate(snapshot, patch, evidence, secrets)
+        assertions = assertion_locations(patch, evidence, snapshot, self.credentials.values())
         digest = patch.digest()
 
         def has(name):
@@ -282,6 +289,8 @@ class Runner:
         wrapper = WRAPPER.replace(
             "CONFIG", f"({config}.default ?? {config})" if configs else config
         )
+        if assertions:
+            wrapper = wrapper.replace("reporter:[", "reporter:[['./aa-coverage.cjs'],")
         with sandbox(RUNNER, ["registry.npmjs.org"]) as box:
             box.load(snapshot.root, patch.files)
             if box.execute(
@@ -306,7 +315,10 @@ class Runner:
                     check_text(errors, secrets)
                     return Report("repair", digest, "Type or lint checks failed.", errors)
             box.allow([urlsplit(self.url).hostname])
-            upload(box.container, {"repo/aa-run.config.ts": wrapper})
+            settings = {"repo/aa-run.config.ts": wrapper}
+            if assertions:
+                settings["repo/aa-coverage.cjs"] = REPORTER
+            upload(box.container, settings)
             env = {
                 "BASE_URL": self.url,
                 "TEST_USERNAME": self.credentials.get("username", ""),
@@ -315,7 +327,7 @@ class Runner:
             }
 
             def run():
-                if box.execute(["rm", "-f", "/tmp/checks.json"]):
+                if box.execute(["rm", "-f", "/tmp/checks.json", "/tmp/assertions.json"]):
                     raise Failure("verification_failed", "Could not reset verification report.")
                 code = box.execute(
                     [
@@ -333,11 +345,20 @@ class Runner:
                     raise Failure(
                         "verification_failed", "Playwright did not produce a valid report."
                     ) from None
-                return evaluate(result, patch.mapping.values(), code)
+                verdict = evaluate(result, patch.mapping.values(), code)
+                if assertions and verdict[0] in ("pass", "draft"):
+                    try:
+                        events = json.loads(box.run(
+                            ["cat", "/tmp/assertions.json"], limit=1_000_000,
+                        ))
+                    except ValueError:
+                        raise Failure("verification_failed", "Assertion run evidence is missing.") from None
+                    require_executed(assertions, events)
+                return verdict
 
-            decision, count, summary = run()
+            decision, count, summary, failed_titles = run()
             if decision == "draft":
-                if run() != (decision, count, summary):
+                if run() != (decision, count, summary, failed_titles):
                     return Report("fail", digest, "Failure was not reproducible.")
                 summary += " Reproduced twice; review expected behaviour."
-            return Report(decision, digest, summary, summary, count)
+            return Report(decision, digest, summary, summary, count, failed_titles)

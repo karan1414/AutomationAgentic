@@ -4,6 +4,54 @@
  */
 
 export interface paths {
+    "/auth/mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSignInMode"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/email/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["requestEmailSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/email/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["finishEmailSignIn"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/github/start": {
         parameters: {
             query?: never;
@@ -220,6 +268,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ai/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testAiConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/hosted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["createHostedProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ai": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getProjectAiSettings"];
+        put: operations["replaceProjectAiSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -335,6 +433,7 @@ export interface paths {
          *     Generation pins the currently approved version, even if a newer draft exists.
          *     Return 409 for generation without approval or a second concurrent analysis.
          *     Generation may continue using an approved version while reanalysis runs.
+         *     Hosted generation uses the review-only batches endpoint, never this legacy route.
          *     For a feature file, send its UTF-8 contents, not a filesystem path.
          */
         post: operations["submitJob"];
@@ -364,6 +463,122 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get: operations["listBatches"];
+        put?: never;
+        /** @description Hosted only. Pins approved rules. Verification never publishes. */
+        post: operations["submitBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/batches/{batch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getBatch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/batches/{batch_id}/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        /** @description Read the saved patch. Returns 409 when there is no verified artifact. */
+        get: operations["getBatchArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/batches/{batch_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getBatchReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/batches/{batch_id}/base-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getBatchBaseStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/batches/{batch_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Queue an explicit request to create the batch's only draft PR. Existing active or successful requests are returned instead of creating another. */
+        post: operations["publishBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -373,11 +588,13 @@ export interface components {
             github_id?: number;
             /** @constant */
             demo?: true;
+            /** @constant */
+            email_signin?: true;
             csrf_token: string;
-        } & (unknown | unknown);
+        } & (unknown | unknown | unknown);
         Error: {
             /** @enum {string} */
-            code: "unauthenticated" | "csrf_invalid" | "access_denied" | "not_found" | "invalid_input" | "unsupported_stack" | "invalid_mcp" | "missing_base_commit" | "project_exists" | "approval_required" | "stale_version" | "analysis_active" | "connection_conflict" | "github_unavailable" | "key_conflict" | "rate_limited" | "unavailable" | "internal_error";
+            code: "unauthenticated" | "csrf_invalid" | "access_denied" | "not_found" | "invalid_input" | "unsupported_stack" | "invalid_mcp" | "invalid_batch" | "batch_secrets" | "invalid_staging" | "batch_not_ready" | "review_mismatch" | "review_unavailable" | "stale_base" | "retry_unavailable" | "reverify_required" | "missing_base_commit" | "project_exists" | "approval_required" | "stale_version" | "analysis_active" | "connection_conflict" | "github_unavailable" | "key_conflict" | "rate_limited" | "unavailable" | "internal_error" | "ai_access_denied" | "ai_configuration" | "ai_unavailable" | "generation_unavailable";
             message: string;
             request_id: string;
         };
@@ -415,12 +632,36 @@ export interface components {
              */
             browser: "chromium" | "firefox" | "webkit";
         };
+        ModelConnection: {
+            /** @enum {unknown} */
+            provider: "openai" | "azure_openai";
+            model: string;
+            api_key: string;
+            /** Format: uri */
+            endpoint?: string;
+        };
+        ModelSettings: {
+            configured: boolean;
+            /** @enum {unknown} */
+            provider?: "openai" | "azure_openai";
+            model?: string;
+            /** Format: uri */
+            endpoint?: string;
+        };
+        HostedProject: {
+            name: string;
+            /** Format: uri */
+            repository_url: string;
+            base_branch?: string;
+            github_token: string;
+            ai: components["schemas"]["ModelConnection"];
+        };
         ProjectSettings: {
             name: string;
             github_repo_id: number;
             installation_id?: number;
             /** Format: uri */
-            staging_url: string;
+            staging_url?: string;
             base_branch?: string;
             /** @enum {string} */
             provider: "playwright";
@@ -430,9 +671,11 @@ export interface components {
         };
         CreateProject: {
             credentials?: components["schemas"]["Credentials"];
-        } & WithRequired<components["schemas"]["ProjectSettings"], "installation_id">;
+        } & WithRequired<components["schemas"]["ProjectSettings"], "installation_id" | "staging_url">;
         Project: {
             github_connected: boolean;
+            /** @constant */
+            github_access?: "token";
             /** Format: uri */
             repository_url: string;
             /** Format: uuid */
@@ -451,6 +694,7 @@ export interface components {
             /** Format: uuid */
             analysis_id: string;
             source_sha: components["schemas"]["Sha"];
+            findings?: components["schemas"]["RepositoryFindings"];
             proposed_rules: components["schemas"]["Rules"];
             approved: boolean;
             approved_rules?: components["schemas"]["Rules"];
@@ -459,6 +703,118 @@ export interface components {
             approved_at?: string;
             /** Format: date-time */
             created_at: string;
+        };
+        /** @description Observations and scan coverage from the proposal's source commit. Omitted for older analyses. */
+        RepositoryFindings: {
+            framework: string;
+            test_folders: string[];
+            reusable_helpers: string[];
+            conflicts: string[];
+            scan_coverage: string;
+        };
+        BatchRequest: {
+            framework_version: number;
+            /** Format: uri */
+            staging_url: string;
+            credentials?: {
+                username: string;
+                password: string;
+            };
+            /** @description Unique names (case-insensitive), UTF-8 contents up to 200,000 bytes total. Each .txt describes one test case. */
+            files: {
+                name: string;
+                text: string;
+            }[];
+        };
+        BatchFileResult: {
+            name: string;
+            /** @enum {string} */
+            status: "pending" | "running" | "passed" | "reproducible_failure" | "blocked" | "not_verified";
+            summary?: string;
+            mapping?: {
+                [key: string]: string;
+            };
+        };
+        Batch: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            framework_version: number;
+            /** @enum {string} */
+            status: "queued" | "running" | "blocked" | "ready_for_review";
+            /** @enum {string} */
+            stage: "pending" | "checkout" | "retrieve" | "inspect" | "generate" | "verify";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            finished_at?: string;
+            base_sha?: components["schemas"]["Sha"];
+            digest?: string;
+            summary?: string;
+            /** @enum {string} */
+            test_result?: "passed" | "failed";
+            results: components["schemas"]["BatchFileResult"][];
+            reverify_required?: boolean;
+            publication?: components["schemas"]["DraftPublication"];
+        };
+        DraftPublication: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "queued" | "running" | "failed" | "published";
+            /** Format: uri */
+            pr_url?: string;
+            error_code?: string;
+            summary?: string;
+        };
+        BatchBaseStatus: {
+            base_sha: components["schemas"]["Sha"];
+            current_base_sha: components["schemas"]["Sha"];
+        };
+        DiffFile: {
+            path: string;
+            before: string;
+            after: string;
+            added: boolean;
+            /** @description Zero-based, half-open line ranges. */
+            edits: {
+                /** @enum {string} */
+                kind: "equal" | "insert" | "delete" | "replace";
+                before_start: number;
+                before_end: number;
+                after_start: number;
+                after_end: number;
+            }[];
+        };
+        BatchReview: {
+            coverage_version?: number;
+            base_sha: components["schemas"]["Sha"];
+            current_base_sha: components["schemas"]["Sha"];
+            framework_version: number;
+            digest: string;
+            files: components["schemas"]["DiffFile"][];
+            tests: string[];
+            reused: string[];
+            results: components["schemas"]["BatchFileResult"][];
+            summary: string;
+            /** @enum {string} */
+            test_result: "passed" | "failed";
+        };
+        BatchArtifact: {
+            coverage_version?: number;
+            base_sha: components["schemas"]["Sha"];
+            framework_version: number;
+            digest: string;
+            files: {
+                [key: string]: string;
+            };
+            tests: string[];
+            reused: string[];
+            results: components["schemas"]["BatchFileResult"][];
+            summary: string;
+            /** @enum {string} */
+            test_result: "passed" | "failed";
         };
         JobRequest: {
             /** @constant */
@@ -520,6 +876,15 @@ export interface components {
         } & (unknown & unknown & unknown & unknown & unknown);
     };
     responses: {
+        /** @description Verification state with one result per uploaded file. */
+        Batch: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Batch"];
+            };
+        };
         /** @description Original proposal and, after approval, the final rules and reviewer. */
         Framework: {
             headers: {
@@ -550,6 +915,7 @@ export interface components {
         /** @description Required with the configured Origin on every cookie-authenticated mutation. */
         Csrf: string;
         ProjectId: string;
+        BatchId: string;
         Version: number;
         /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
         Key: string;
@@ -562,6 +928,76 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getSignInMode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sign-in mode configured by the operator. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {unknown} */
+                        mode: "email" | "github";
+                    };
+                };
+            };
+        };
+    };
+    requestEmailSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: email */
+                    email: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Request handled without revealing invitation or delivery status. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    finishEmailSignIn: {
+        parameters: {
+            query?: {
+                code?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Return to the workspace with a session cookie after verification. */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     startGithubLogin: {
         parameters: {
             query?: never;
@@ -951,6 +1387,110 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    testAiConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelConnection"];
+            };
+        };
+        responses: {
+            /** @description AI provider connection verified. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createHostedProject: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
+                "Idempotency-Key": components["parameters"]["Key"];
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedProject"];
+            };
+        };
+        responses: {
+            /** @description Created a project after validating the repository and AI provider. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getProjectAiSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted provider settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSettings"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    replaceProjectAiSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+            };
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelConnection"];
+            };
+        };
+        responses: {
+            /** @description Provider verified and replacement saved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getProject: {
         parameters: {
             query?: never;
@@ -1188,6 +1728,179 @@ export interface operations {
                     "application/json": components["schemas"]["Job"];
                 };
             };
+            default: components["responses"]["Error"];
+        };
+    };
+    listBatches: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from the previous page of 25 items, scoped to the caller and collection. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Batch history, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Batch"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    submitBatch: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+                /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
+                "Idempotency-Key": components["parameters"]["Key"];
+            };
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Batch"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Batch"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getBatchArtifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable review artifact. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchArtifact"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getBatchReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read-only comparison against the pinned base commit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchReview"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getBatchBaseStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current and verified base branch commits. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchBaseStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    publishBatch: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required with the configured Origin on every cookie-authenticated mutation. */
+                "X-CSRF-Token"?: components["parameters"]["Csrf"];
+                /** @description UUID per intent. Reuse with the same JSON body on transport retry. Changed payload returns 409. */
+                "Idempotency-Key": components["parameters"]["Key"];
+            };
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                batch_id: components["parameters"]["BatchId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    digest: string;
+                    /**
+                     * Format: uuid
+                     * @description The failed attempt explicitly selected for retry.
+                     */
+                    retry_of?: string;
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["Batch"];
             default: components["responses"]["Error"];
         };
     };

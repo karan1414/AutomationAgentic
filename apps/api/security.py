@@ -32,10 +32,31 @@ class Settings:
     github_app_slug: str = ""
     github_webhook_secret: str = ""
     local_demo: bool = False
+    email_auth_url: str = ""
+    email_auth_key: str = ""
+    email_allowed: frozenset[str] = frozenset()
+    email_auth_local: bool = False
 
     def __post_init__(self):
         if self.local_demo and not self.loopback:
             raise ValueError("LOCAL_DEMO requires a loopback PUBLIC_ORIGIN.")
+        if self.email_auth_local and (
+            not self.loopback or self.email_auth_url != "http://pilot-auth:9999"
+        ):
+            raise ValueError("The local email demo requires loopback and the pilot-auth container.")
+        if self.email_enabled and (
+            (not self.email_auth_local
+             and not re.fullmatch(r"https://[a-z0-9-]+\.supabase\.co", self.email_auth_url))
+            or not self.email_auth_key
+            or not self.email_allowed
+            or not self.hmac_key
+            or self.local_demo
+            or self.allow_local_bearer
+            or self.github_app_enabled
+        ):
+            raise ValueError(
+                "Configure email auth and disable local demo, bearer and GitHub App modes."
+            )
         # This is operator configuration, not an incoming Host/Forwarded header.
         origin = urlsplit(self.public_origin)
         if (
@@ -61,11 +82,20 @@ class Settings:
     @property
     def oauth_enabled(self):
         return bool(
-            self.github_client_id
+            not self.email_enabled
+            and self.github_client_id
             and self.github_client_secret
             and self.github_allowed_user_ids
             and self.hmac_key
         )
+
+    @property
+    def email_enabled(self):
+        return bool(self.email_auth_url)
+
+    @property
+    def email_owner_prefix(self):
+        return f"email:{urlsplit(self.email_auth_url).hostname}:"
 
     @classmethod
     def from_env(cls):
@@ -89,6 +119,14 @@ class Settings:
             os.getenv("GITHUB_APP_SLUG", "").strip(),
             os.getenv("GITHUB_WEBHOOK_SECRET", ""),
             local_demo=os.getenv("LOCAL_DEMO") == "1",
+            email_auth_url=os.getenv("EMAIL_AUTH_URL", "").strip().rstrip("/"),
+            email_auth_key=os.getenv("EMAIL_AUTH_KEY", "").strip(),
+            email_auth_local=os.getenv("EMAIL_AUTH_LOCAL") == "1",
+            email_allowed=frozenset(
+                value.strip().lower()
+                for value in os.getenv("EMAIL_ALLOWED_USERS", "").split(",")
+                if value.strip()
+            ),
         )
 
     def owner(self, authorization: str | None):

@@ -11,11 +11,13 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import RedirectResponse
+from starlette.background import BackgroundTask
 
 from packages.core import Failure
 from packages.core.demo import OWNER
 from packages.store import Store
 
+from .email_auth import EmailLink, EmailProvider
 from .security import Settings
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -40,12 +42,81 @@ class BrowserAuth:
         self.session_cookie = "__Host-aa_session" if settings.secure else "aa_session_dev"
         self.flow_cookie = "__Host-aa_oauth" if settings.secure else "aa_oauth_dev"
         self.flags = dict(path="/", secure=settings.secure, httponly=True, samesite="lax")
+        self.email_provider = EmailProvider(settings, transport)
+        self.email_flow_cookie = "__Host-aa_email" if settings.secure else "aa_email_dev"
 
     def register(self, router: APIRouter):
+        router.get("/auth/mode")(self.mode)
+        router.post("/auth/email/start", status_code=204)(self.email_start)
+        router.get("/auth/email/callback")(self.email_callback)
         router.get("/auth/github/start")(self.start)
         router.get("/auth/github/callback")(self.callback)
         router.get("/auth/session")(self.session)
         router.post("/auth/logout", status_code=204)(self.logout)
+
+    def mode(self):
+        return {"mode": "email" if self.settings.email_enabled else "github"}
+
+    def email_start(self, request: Request, body: EmailLink):
+        if not self.settings.email_enabled:
+            raise Failure("not_found", "Email sign-in is not enabled.")
+        if request.headers.get("origin") != self.settings.public_origin:
+            raise Failure("csrf_invalid", "Open the sign-in page and retry.")
+        email = body.email.lower()
+        response = Response(status_code=204)
+        if not self.store.admit_email_link(self.settings.digest(["email-link", email])):
+            return response
+
+        binding, verifier = generate(), generate()
+        self.store.save_oauth(digest("email:" + binding), digest(binding), verifier)
+        response.set_cookie(self.email_flow_cookie, binding, max_age=600, **self.flags)
+        if email in self.settings.email_allowed:
+            response.background = BackgroundTask(self.send_email_link, email, verifier)
+        return response
+
+    def send_email_link(self, email, verifier):
+        try:
+            self.email_provider.send(
+                email, verifier, self.settings.public_origin + "/api/v1/auth/email/callback"
+            )
+        except httpx.HTTPError:
+            log.warning("Email sign-in provider did not accept a link request.")
+
+    def email_redirect(self, error=""):
+        location = self.settings.public_origin + "/" + ("?auth_error=" + error if error else "")
+        response = RedirectResponse(location, status_code=303)
+        response.delete_cookie(self.email_flow_cookie, **self.flags)
+        return response
+
+    def email_callback(self, request: Request):
+        if not self.settings.email_enabled:
+            raise Failure("not_found", "Email sign-in is not enabled.")
+        binding = request.cookies.get(self.email_flow_cookie, "")
+        code = request.query_params.get("code", "")
+        if not TOKEN.fullmatch(binding) or not code or len(code) > 2048:
+            return self.email_redirect("email_expired")
+        verifier = self.store.consume_oauth(digest("email:" + binding), digest(binding))
+        if not verifier:
+            return self.email_redirect("email_expired")
+        try:
+            subject, email = self.email_provider.exchange(code, verifier)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return self.email_redirect("email_expired")
+        if email not in self.settings.email_allowed:
+            return self.email_redirect("email_forbidden")
+
+        token = generate()
+        previous = request.cookies.get(self.session_cookie, "")
+        self.store.create_email_session(
+            self.settings.email_auth_url,
+            subject,
+            email,
+            digest(token),
+            digest(previous) if TOKEN.fullmatch(previous) else None,
+        )
+        response = self.email_redirect()
+        response.set_cookie(self.session_cookie, token, max_age=SESSION_SECONDS, **self.flags)
+        return response
 
     def redirect(self, error=""):
         # Never forward callback parameters, provider errors or arbitrary destinations.
@@ -172,8 +243,10 @@ class BrowserAuth:
 
     def authenticated(self, request: Request):
         raw = request.cookies.get(self.session_cookie, "")
-        if not self.settings.oauth_enabled or not TOKEN.fullmatch(raw):
-            raise Failure("unauthenticated", "Sign in with GitHub.")
+        if not TOKEN.fullmatch(raw) or not (
+            self.settings.email_enabled or self.settings.oauth_enabled
+        ):
+            raise Failure("unauthenticated", "Sign in to your workspace.")
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
             supplied = request.headers.get("x-csrf-token", "").encode()
@@ -181,6 +254,14 @@ class BrowserAuth:
                 supplied, self.csrf(raw).encode()
             ):
                 raise Failure("csrf_invalid", "Refresh the page and retry.")
+        if self.settings.email_enabled:
+            row = self.store.email_session(digest(raw), self.settings.email_auth_url)
+            if not row or row["email"] not in self.settings.email_allowed:
+                raise Failure("unauthenticated", "Sign in by email.")
+            return {
+                "email": row["email"],
+                "owner_id": self.settings.email_owner_prefix + str(row["subject"]),
+            }, raw
         row = self.store.session(digest(raw))
         if not row or row["github_id"] not in self.settings.github_allowed_user_ids:
             raise Failure("unauthenticated", "Sign in with GitHub.")
@@ -225,11 +306,16 @@ class BrowserAuth:
                 response.set_cookie("aa_demo", raw, **self.flags)
             return {"login": "Local demo", "demo": True, "csrf_token": self.csrf(raw)}
         row, raw = self.authenticated(request)
+        if self.settings.email_enabled:
+            return {"email_signin": True, "login": row["email"], "csrf_token": self.csrf(raw)}
         return {"github_id": row["github_id"], "login": row["login"], "csrf_token": self.csrf(raw)}
 
     def logout(self, request: Request):
         _, raw = self.authenticated(request)
-        self.store.revoke_session(digest(raw))
+        if self.settings.email_enabled:
+            self.store.revoke_email_session(digest(raw))
+        else:
+            self.store.revoke_session(digest(raw))
         response = Response(status_code=204)
         response.delete_cookie(self.session_cookie, **self.flags)
         return response

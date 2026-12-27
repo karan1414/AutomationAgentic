@@ -75,8 +75,52 @@ class AuthStore(Protocol):
     def cleanup_auth(self) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM oauth_states WHERE expires_at<=now()")
+            conn.execute(
+                "DELETE FROM email_link_requests WHERE requested_at<=now()-interval '1 minute'"
+            )
+            conn.execute(
+                "DELETE FROM email_sessions WHERE expires_at<=now() OR last_seen_at<=now()-interval '8 hours'"
+            )
             conn.execute("DELETE FROM github_setup_states WHERE expires_at<=now()")
             conn.execute(
                 """DELETE FROM auth_sessions WHERE expires_at<=now() OR revoked_at IS NOT NULL
                    OR last_seen_at<=now()-interval '8 hours'"""
             )
+
+    def admit_email_link(self, email_digest: bytes) -> bool:
+        with self.connect() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext('aa:email-link'))")
+            recent = conn.execute(
+                """SELECT count(*) AS total, count(*) FILTER (WHERE email_digest=%s) AS same
+                   FROM email_link_requests WHERE requested_at > now() - interval '1 minute'""",
+                (email_digest,),
+            ).fetchone()
+            if recent["same"] or recent["total"] >= 30:
+                return False
+            conn.execute(
+                "INSERT INTO email_link_requests(email_digest) VALUES (%s)", (email_digest,)
+            )
+            return True
+
+    def create_email_session(self, issuer, subject, email, digest, previous=None):
+        with self.connect() as conn:
+            if previous:
+                conn.execute("DELETE FROM email_sessions WHERE digest=%s", (previous,))
+            conn.execute(
+                "INSERT INTO email_sessions(issuer,subject,email,digest) VALUES (%s,%s,%s,%s)",
+                (issuer, subject, email, digest),
+            )
+
+    def email_session(self, digest, issuer):
+        with self.connect() as conn:
+            return conn.execute(
+                """UPDATE email_sessions SET last_seen_at=now()
+                   WHERE digest=%s AND issuer=%s AND expires_at>now()
+                     AND last_seen_at>now()-interval '8 hours'
+                   RETURNING subject,email""",
+                (digest, issuer),
+            ).fetchone()
+
+    def revoke_email_session(self, digest):
+        with self.connect() as conn:
+            conn.execute("DELETE FROM email_sessions WHERE digest=%s", (digest,))

@@ -78,3 +78,53 @@ def test_worker_does_not_forward_github_token_to_ai_or_runner(monkeypatch):
         assert "private-marker" in parts[3]  # Included in output redaction.
     assert captured["github"] == "private-marker" and captured["closed"]
     assert captured["agent"] == captured["runner"] == {"username": "user", "password": "staging"}
+
+
+def test_hosted_analysis_uses_project_model_and_has_no_publication_access(monkeypatch):
+    from apps.worker import main
+
+    ai_key = "project-model-secret"
+    raw = {
+        "github_token": "github_pat_fixture",
+        "ai_connection": '{"provider":"openai","model":"model-for-this-project","api_key":"'
+        + ai_key
+        + '"}',
+    }
+
+    class Vault:
+        def get(self, ref):
+            assert ref == "fixture-ref"
+            return raw
+
+    class GitHubClient:
+        def __init__(self, token):
+            assert token == raw["github_token"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    monkeypatch.setenv("EMAIL_AUTH_URL", "https://fixture.supabase.co")
+    monkeypatch.setenv("HERMES_API_KEY", "operator-key-not-for-this-project")
+    monkeypatch.setattr(main, "FileVault", Vault)
+    monkeypatch.setattr(main, "GitHub", GitHubClient)
+    project = {
+        **PROJECT,
+        "owner_id": "email:fixture:alice",
+        "github_access": "token",
+        "secret_ref": "fixture-ref",
+        "provider": "playwright",
+        "language": "typescript",
+        "staging_url": None,
+        "mcp_config": {"profile": "managed-playwright"},
+    }
+    with main.dependencies(project) as (github, agent, runner, secrets):
+        assert agent.model.environment()["HERMES_API_KEY"] == ai_key
+        assert agent.credentials == runner.credentials == {}
+        assert set(secrets) == {ai_key, raw["github_token"]}
+        with pytest.raises(Failure, match="review workflow"):
+            github.recover(REPO, {}, lambda **_: None)
+        with pytest.raises(Failure, match="review workflow"):
+            github.publish(REPO, None, {}, None, None, lambda **_: None)

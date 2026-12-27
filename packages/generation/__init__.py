@@ -11,10 +11,10 @@ from gherkin.parser import Parser
 from gherkin.pickles.compiler import Compiler
 from pydantic import BaseModel, ConfigDict, Field
 
-from packages.core import Evidence, Failure, Patch, Scenario, Snapshot
+from packages.core import AnalysisResult, Evidence, Failure, Patch, Scenario, Snapshot
 from packages.core.profiles import endpoints
 from packages.core.safety import check_text, safe_path
-from packages.core.test_policy import RESTRICTIONS
+from packages.core.test_policy import COVERAGE_REPAIR, RESTRICTIONS
 from packages.hermes import Hermes, repository
 
 from .browser import inspect_case
@@ -58,6 +58,16 @@ def parse_cases(scenario: Scenario, model: Hermes) -> list[dict]:
                     text += " " + json.dumps(step["argument"])
                 (expectations if step["type"] == "Outcome" else actions).append(text)
             cases.append({"name": case["name"], "steps": actions, "outcomes": expectations})
+    elif scenario.input_type == "test_case" and scenario.filename:
+        # Do not let model-based parsing silently drop a hosted batch outcome.
+        parts = re.split(
+            r"(?:^|(?<=\n)|(?<=\.)[ \t]+)[ \t]*(?:expected(?: result)?[ \t]*:[ \t]*|expect[ \t]+|then[ \t]+)",
+            scenario.input_text, flags=re.I,
+        )
+        if len(parts) < 2 or any(not part.strip() for part in parts):
+            raise Failure("needs_input", "Put the steps first, then list each outcome on its own Expected: line.")
+        cases = [{"name": "Manual test", "steps": [line for line in parts[0].splitlines() if line.strip()],
+                  "outcomes": [part.strip() for part in parts[1:]]}]
     elif scenario.input_type == "test_case":
         manual = model.ask(
             "Split the user's case into actions (including prerequisites) and expected outcomes. "
@@ -93,7 +103,7 @@ class Agent:
         }
         self.model = model or Hermes(self.credentials)
 
-    def analyse(self, snapshot: Snapshot) -> str:
+    def analyse(self, snapshot: Snapshot) -> AnalysisResult:
         return repository.analyse(snapshot, self.model)
 
     def retrieve(self, snapshot: Snapshot, rules: str, scenario: Scenario) -> str:
@@ -147,6 +157,13 @@ class Agent:
         }
         if data["prior"]:
             data["prior"]["files"] = {k: v for k, v in prior.files.items() if k not in setup}
+        repair_instruction = (
+            "For this targeted coverage correction, replace only the rejected generated assertion "
+            "using its original outcome ID and expected result. Keep every byte before and after "
+            "that assertion, every other file, the title, mapping, and reused symbols unchanged. "
+            if diagnostics.startswith(COVERAGE_REPAIR + ":") else
+            "On repair, preserve all assertions and test title lines verbatim and change only the identified problem. "
+        )
         changes = self.model.ask(
             "Generate a minimal Playwright Test TypeScript patch. Use the approved layout, "
             "imports, helpers and fixtures from current_code before adding code. Include full "
@@ -158,9 +175,19 @@ class Agent:
             "provided_setup; if supplied this is Playwright 1.56.1 with strict TypeScript. "
             "Return changed spec paths in tests, reused symbols in reused, and exactly one "
             "mapping key per verified_steps.outcomes string mapped to its literal test title. "
+            "When verified_steps.coverage supplies an outcome ID, add a literal Playwright "
+            "assertion for that outcome to its mapped test. For example: await expect("
+            "page.getByRole('heading', { name: 'Dashboard', exact: true }), 'coverage:<id>').toBeVisible(). "
+            "Use the exact supplied ID as the second expect argument. Use direct page.getByRole or "
+            "page.getByText with exact:true for visibility outcomes, or an immutable page-object "
+            "locator that directly resolves to the same literal Playwright call. For an explicit 'heading text is "
+            "X' outcome only, assert the literal with toHaveText. Keep the assertion awaited, not in "
+            "comments, helpers or unused code. "
             "Use distinct titles for separate outcomes. Place specs under tests/ unless the "
             "project uses a different test directory. Never mock the application or inject content. "
-            "On repair, preserve all assertions and test title lines verbatim and change only the identified problem. "
+            "If case.filename is set, derive a unique spec filename and distinguish the test "
+            "titles using that input filename; other files in its batch produce separate specs. "
+            + repair_instruction
             + RESTRICTIONS,
             data,
             Changes,

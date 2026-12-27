@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { ApiError, message, running, type Client, type Framework, type Job, type Project } from '../api';
 import { Reconnect, Rotate, TokenAccess } from './settings';
+import { ProjectAiSettings } from './hosted-settings';
+import { BatchWorkspace } from './batch-workspace';
 
 type Props = { api: Client; initial: Project };
 
@@ -124,30 +126,32 @@ export function Workspace({ api, initial }: Props) {
           </p>
         </div>
         <div className="actions">
-          {!api.demo && project.github_connected && (
+          {(api.hosted || (!api.demo && project.github_connected)) && (
             <button className="outline" onClick={() => setReconnecting(!reconnecting)}>
               <GitBranch /> {reconnecting ? 'Close GitHub access' : 'GitHub access'}
             </button>
           )}
           <button className="outline" onClick={() => setEditing(!editing)}>
             <KeyRound />
-            Credentials
+            {api.hosted ? 'AI settings' : 'Credentials'}
           </button>
           <button className="outline" disabled={!loaded || !project.github_connected || busy || analysing} onClick={analyse}>
             <RefreshCw />
-            {analysing ? 'Analysing…' : 'Analyse repository'}
+            {analysing ? 'Analysing…' : api.hosted && (draft || active) ? 'Reanalyse repository' : 'Analyse repository'}
           </button>
         </div>
       </div>
-      {(reconnecting || !project.github_connected) && (
+      {!api.hosted && (reconnecting || !project.github_connected) && (
         <Reconnect api={api} project={project} done={(current) => {
           setProject(current);
           setReconnecting(false);
           void refresh();
         }} />
       )}
-      {api.demo && <TokenAccess api={api} id={id} revision={jobs.filter(j => !running(j)).map(j => j.id).join(",")} done={() => { void refresh(); }} />}
-      {editing && <Rotate api={api} id={id} close={() => setEditing(false)} />}
+      {(api.demo || api.hosted && reconnecting) && <TokenAccess api={api} id={id} revision={jobs.filter(j => !running(j)).map(j => j.id).join(",")} done={() => { void refresh(); }} />}
+      {editing && (api.hosted
+        ? <ProjectAiSettings api={api} projectId={id} />
+        : <Rotate api={api} id={id} close={() => setEditing(false)} />)}
       {error && (
         <div role="alert">
           {error}{' '}
@@ -174,7 +178,9 @@ export function Workspace({ api, initial }: Props) {
           )}
           {active && (
             <section className="workGrid">
-              {project.github_connected ? (
+              {api.hosted ? (
+                <BatchWorkspace api={api} projectId={id} version={active.version} />
+              ) : project.github_connected ? (
                 <Composer api={api} id={id} refresh={refresh} version={active.version} />
               ) : (
                 <p>Reconnect your GitHub repository to generate a test.</p>
@@ -188,6 +194,7 @@ export function Workspace({ api, initial }: Props) {
                   {project.mcp_config.profile} · {project.mcp_config.browser ?? 'chromium'}
                 </p>
                 <pre>{active.approved_rules}</pre>
+                {api.hosted && <Findings framework={active} />}
                 <details>
                   <summary>Original proposal</summary>
                   <pre>{active.proposed_rules}</pre>
@@ -208,13 +215,81 @@ export function Workspace({ api, initial }: Props) {
             {!jobs.length && <p>Your analysis and test runs will appear here.</p>}
             <div aria-live="polite">
               {jobs.map((job) => (
-                <Run key={job.id} job={job} demo={api.demo} />
+                  <Run
+                    key={job.id}
+                    job={job}
+                    demo={api.demo}
+                    pastProposal={job.kind === 'analysis' && job.framework_version !== draft?.version &&
+                      job.framework_version !== active?.version && job.framework_version
+                      ? <PastProposal api={api} projectId={id} version={job.framework_version} />
+                      : undefined}
+                  />
               ))}
             </div>
           </section>
         </>
       )}
     </div>
+  );
+}
+
+function Findings({ framework }: { framework: Framework }) {
+  const { findings, source_sha: sha } = framework;
+  return (
+    <section className="stack analysisFindings" aria-label="Repository findings">
+      <div>
+        <h3>Repository findings</h3>
+        <small>Analyzed commit <code title={sha}>{sha.slice(0, 7)}</code></small>
+      </div>
+      {findings ? (
+        <>
+          <p><strong>Framework:</strong> {findings.framework}</p>
+          <FindingList title="Test folders" items={findings.test_folders} />
+          <FindingList title="Reusable helpers" items={findings.reusable_helpers} />
+          <FindingList title="Conflicts and gaps" items={findings.conflicts} />
+          <details>
+            <summary>Scan coverage</summary>
+            <p>{findings.scan_coverage}</p>
+          </details>
+        </>
+      ) : (
+        <p>This version predates structured findings. Reanalyse to see them in a new proposal.</p>
+      )}
+    </section>
+  );
+}
+
+function FindingList({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div>
+      <h4>{title}</h4>
+      {items.length ? <ul>{items.map((item, i) => <li key={i}>{item}</li>)}</ul> : <p>None found in the scan.</p>}
+    </div>
+  );
+}
+
+function PastProposal({ api, projectId, version }: { api: Client; projectId: string; version: number }) {
+  const [framework, setFramework] = useState<Framework>();
+  const [error, setError] = useState('');
+  return (
+    <details onToggle={async (event) => {
+      if (!event.currentTarget.open || framework) return;
+      setError('');
+      try {
+        setFramework(await api.framework(projectId, version));
+      } catch (e) {
+        setError(message(e));
+      }
+    }}>
+      <summary>View rules v{version}</summary>
+      {framework ? (
+        <div className="stack">
+          <Findings framework={framework} />
+          <div><h4>Original proposal</h4><pre>{framework.proposed_rules}</pre></div>
+          {framework.approved && <div><h4>Approved rules</h4><pre>{framework.approved_rules}</pre></div>}
+        </div>
+      ) : error ? <p role="alert">{error}</p> : <p role="status">Loading proposal…</p>}
+    </details>
   );
 }
 
@@ -253,19 +328,24 @@ function Approval({
         <h2>Review proposed rules v{draft.version}</h2>
         <p>Edit the conventions below. Approval applies only to future tests.</p>
       </div>
-      <details>
-        <summary>Original proposal · {draft.source_sha.slice(0, 7)}</summary>
-        <pre>{draft.proposed_rules}</pre>
-      </details>
-      <label>
-        Framework rules
-        <textarea rows={10} value={rules} maxLength={50000} onChange={(e) => setRules(e.target.value)} />
-      </label>
+      <div className="workGrid">
+        <Findings framework={draft} />
+        <div className="stack">
+          <label>
+            Framework rules
+            <textarea rows={10} value={rules} maxLength={50000} onChange={(e) => setRules(e.target.value)} />
+          </label>
+          <details>
+            <summary>Original proposal</summary>
+            <pre>{draft.proposed_rules}</pre>
+          </details>
+        </div>
+      </div>
       {error && <div role="alert">{error}</div>}
       <div className="end">
         <button disabled={busy || !rules.trim()} onClick={approve}>
           <Check />
-          Approve rules
+          {api.hosted ? 'Approve and continue' : 'Approve rules'}
         </button>
       </div>
     </section>
@@ -376,7 +456,7 @@ function Composer({
   );
 }
 
-function Run({ job, demo }: { job: Job; demo: boolean }) {
+function Run({ job, demo, pastProposal }: { job: Job; demo: boolean; pastProposal?: React.ReactNode }) {
   const preview = demo && job.status === 'blocked' && job.stage === 'publish' && job.test_result && job.error_code === 'needs_input';
   const status = preview ? 'Local result' : {
     queued: 'Queued',
@@ -402,6 +482,7 @@ function Run({ job, demo }: { job: Job; demo: boolean }) {
         {job.test_result && ' · Tests ' + job.test_result}
       </p>
       {job.summary && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{job.summary}</p>}
+      {pastProposal}
       {!preview && job.status === 'blocked' && <p>{demo && job.error_code === 'access_denied'
         ? 'Check or update GitHub access above, then submit a new request.'
         : 'Resolve this issue and submit a new request.'}</p>}

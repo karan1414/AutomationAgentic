@@ -77,3 +77,34 @@ def make_repo(root: Path, brownfield: bool) -> Path:
     git("add", ".")
     git("commit", "-m", "Seed test repository")
     return root
+
+
+def runner_login_site(monkeypatch, *, wrong_heading=False):
+    """Serve the fixture inside the network-restricted Playwright runner."""
+    from packages import verification
+    from packages.runtime.sandbox import sandbox, upload
+
+    @contextmanager
+    def local_site(*args):
+        with sandbox(*args) as box:
+            page = LOGIN_HTML.replace("Dashboard", "Wrong page") if wrong_heading else LOGIN_HTML
+            upload(box.container, {"login.html": page})
+            box.container.exec_run(
+                ["node", "-e", """
+                const body=require('fs').readFileSync('/tmp/login.html');
+                require('http').createServer((req,res)=>{
+                  res.setHeader('Content-Type','text/html');res.end(body)
+                }).listen(8181,'127.0.0.1')
+                """],
+                detach=True,
+            )
+            yield box
+
+    monkeypatch.setattr(verification, "sandbox", local_site)
+    monkeypatch.setattr(
+        verification, "WRAPPER",
+        verification.WRAPPER.replace(
+            "server: process.env.PLAYWRIGHT_PROXY",
+            "server: process.env.PLAYWRIGHT_PROXY, bypass:'127.0.0.1'",
+        ),
+    )

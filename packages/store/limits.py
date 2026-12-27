@@ -14,8 +14,8 @@ def check_job_limits(conn, owner, request):
                count(*) FILTER (WHERE j.created_at > now() - interval '1 minute') AS recent,
                count(*) FILTER (WHERE j.kind = 'analysis' AND
                     j.created_at > now() - interval '24 hours') AS analyses,
-               count(*) FILTER (WHERE j.kind = 'generation' AND
-                    j.created_at > now() - interval '24 hours') AS generations
+               coalesce(sum(j.work_items) FILTER (WHERE j.kind = 'generation' AND j.publish_batch_id IS NULL AND
+                    j.created_at > now() - interval '24 hours'), 0) AS generations
         FROM jobs j JOIN projects p ON p.id=j.project_id
         WHERE p.owner_id=%s AND (j.finished_at IS NULL OR
             j.created_at > now() - interval '24 hours')
@@ -29,7 +29,9 @@ def check_job_limits(conn, owner, request):
     if min(analysis, generation) <= 0:
         raise Failure("unavailable", "Invalid job budget configuration.")
     used = row["analyses"] * analysis + row["generations"] * generation
-    charge = analysis if request["kind"] == "analysis" else generation
+    charge = {
+        "analysis": analysis, "generation": generation * request.get("work_items", 1), "publish": 0,
+    }[request["kind"]]
     if (
         row["active"] >= int(os.getenv("MAX_ACTIVE_JOBS", "32"))
         or row["recent"] >= int(os.getenv("JOBS_PER_MINUTE", "60"))

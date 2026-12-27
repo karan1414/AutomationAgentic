@@ -75,6 +75,8 @@ class InstallationFlow:
 
     async def webhook(self, request: Request):
         # Process revocations even if new installations have been disabled.
+        if self.settings.email_enabled:
+            raise Failure("not_found", "GitHub App webhooks are disabled.")
         secret = self.settings.github_webhook_secret
         if not secret:
             raise Failure("github_unavailable", "Configure the webhook secret.")

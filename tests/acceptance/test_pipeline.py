@@ -28,7 +28,7 @@ from packages.github.test_github import COMMIT, REPO, SOURCE, SPEC, FakeRemote
 from packages.hermes import Hermes
 from packages.runtime.vault import FileVault
 from packages.verification import Runner
-from tests.fixtures import LOGIN_HTML, PASSWORD, USERNAME, login_site, make_repo
+from tests.fixtures import PASSWORD, USERNAME, login_site, make_repo, runner_login_site
 
 store = test_api.store
 FEATURE = """Feature: Account
@@ -108,7 +108,13 @@ class Model(Hermes):
         assert PASSWORD not in prompt and USERNAME not in prompt
         data = json.loads(prompt.split("\nInput: ", 1)[1])
         if "source" in data:
-            return json.dumps({"text": "Proposed layout: tests/"})
+            return json.dumps({
+                "text": "Proposed layout: tests/",
+                "framework": "Playwright Test / TypeScript" if self.existing else "No framework found",
+                "test_folders": ["tests"] if self.existing else [],
+                "reusable_helpers": ["LoginPage"] if self.existing else [],
+                "conflicts": [],
+            })
         if "input" in data:
             return json.dumps({"steps": ["I log in"], "outcomes": ["Dashboard is visible"]})
         if "tree" in data:
@@ -144,43 +150,7 @@ def exercise(store, tmp_path, existing, kind, decision, monkeypatch):
     with login_site() as url:
         live = decision in ("live", "defect")
         if live:
-            # Serve the same local page inside the isolated browser runner. The injected
-            # HTTP server and loopback bypass exist only in this test, not in the patch.
-            from packages import verification
-            from packages.runtime.sandbox import sandbox, upload
-
-            @contextmanager
-            def local_site(*args):
-                with sandbox(*args) as box:
-                    page = (
-                        LOGIN_HTML.replace("Dashboard", "Wrong page")
-                        if decision == "defect"
-                        else LOGIN_HTML
-                    )
-                    upload(box.container, {"login.html": page})
-                    box.container.exec_run(
-                        [
-                            "node",
-                            "-e",
-                            """
-                    const body=require('fs').readFileSync('/tmp/login.html');
-                    require('http').createServer((req,res)=>{
-                      res.setHeader('Content-Type','text/html');res.end(body)
-                    }).listen(8181,'127.0.0.1')""",
-                        ],
-                        detach=True,
-                    )
-                    yield box
-
-            monkeypatch.setattr(verification, "sandbox", local_site)
-            monkeypatch.setattr(
-                verification,
-                "WRAPPER",
-                verification.WRAPPER.replace(
-                    "server: process.env.PLAYWRIGHT_PROXY",
-                    "server: process.env.PLAYWRIGHT_PROXY, bypass:'127.0.0.1'",
-                ),
-            )
+            runner_login_site(monkeypatch, wrong_heading=decision == "defect")
         else:
 
             async def inspect(*_):
@@ -239,6 +209,8 @@ def exercise(store, tmp_path, existing, kind, decision, monkeypatch):
             job = api.post(jobs, json={"kind": "analysis"}).json()
             process(job["id"], store, deps)
             assert api.get(jobs + "/" + job["id"]).json()["status"] == "succeeded"
+            proposal = api.get(path + "/frameworks/1").json()
+            assert proposal["findings"]["reusable_helpers"] == (["LoginPage"] if existing else [])
             assert api.put(
                 path + "/frameworks/1/approval", json={"rules": "Approved: reuse page objects."}
             ).is_success

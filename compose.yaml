@@ -54,6 +54,9 @@ services:
       HMAC_KEY: ${HMAC_KEY:?run make init}
       MCP_SERVERS: ${MCP_SERVERS:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:3030}
+      EMAIL_AUTH_URL: ${EMAIL_AUTH_URL:-}
+      EMAIL_AUTH_KEY: ${EMAIL_AUTH_KEY:-}
+      EMAIL_ALLOWED_USERS: ${EMAIL_ALLOWED_USERS:-}
       GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       ALLOW_LOCAL_BEARER: ${ALLOW_LOCAL_BEARER:-false}
@@ -85,6 +88,7 @@ services:
     stop_grace_period: 60s
     environment:
       <<: [*jobs, *github]
+      EMAIL_AUTH_URL: ${EMAIL_AUTH_URL:-}
       GITHUB_PRIVATE_KEY_FILE: /run/aa-github/app.pem
       VAULT_KEY: ${VAULT_KEY}
       VAULT_DIR: /vault
@@ -92,6 +96,7 @@ services:
       MCP_SERVERS: ${MCP_SERVERS:-}
       HERMES_MODEL: ${HERMES_MODEL:-}
       HERMES_BASE_URL: ${HERMES_BASE_URL:-https://api.openai.com/v1}
+      STAGING_HOSTS: ${STAGING_HOSTS:-}
     volumes:
       - vault:/vault:ro
       - ./.local/demo:/run/aa-demo:ro

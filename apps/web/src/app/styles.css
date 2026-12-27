@@ -355,6 +355,16 @@ main.wrap {
   grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
   align-items: start;
 }
+.analysisFindings {
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.analysisFindings :is(h3, h4, ul) {
+  margin: 0;
+}
+.analysisFindings ul {
+  padding-inline-start: 1.25rem;
+}
 .workspace {
   gap: 24px;
 }
@@ -560,4 +570,136 @@ select {
   padding: 12px 16px;
   border-radius: 8px;
   margin-bottom: 20px;
+}
+
+.batchFiles {
+  padding-inline-start: 1.25rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.batchFiles > li + li {
+  margin-top: 0.6rem;
+}
+.fileSummary {
+  white-space: pre-wrap;
+}
+
+.reviewDialog {
+  width: min(1440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: white;
+  overflow: auto;
+}
+.reviewDialog::backdrop {
+  background: #1723378c;
+}
+.reviewHeader,
+.reviewNotice,
+.reviewDiffHeader {
+  padding: 14px 18px;
+}
+.reviewHeader {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: white;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.reviewNotice[role="alert"] {
+  background: #fff3df;
+  color: #75400b;
+}
+.reviewLayout {
+  display: grid;
+  grid-template-columns: minmax(200px, 255px) minmax(0, 1fr);
+  min-height: 320px;
+}
+.reviewSidebar {
+  min-width: 0;
+  background: var(--soft);
+  padding: 16px;
+  border-right: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.reviewSidebar section {
+  margin-top: 20px;
+}
+.reviewSidebar h3,
+.reviewDiff h3 {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.reviewFiles {
+  list-style: none;
+  padding-inline-start: 0.75rem;
+  margin: 5px 0;
+}
+.reviewFiles button {
+  width: 100%;
+  padding: 5px;
+  justify-content: flex-start;
+  text-align: left;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.reviewFiles button span:last-child {
+  margin-inline-start: auto;
+}
+.reviewFiles button[aria-current="true"] {
+  background: #e4ebfb;
+}
+.reviewDiffHeader {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.reviewScroll {
+  overflow: auto;
+}
+.diffTable {
+  width: 100%;
+  border-collapse: collapse;
+  font: 13px/1.5 ui-monospace, monospace;
+}
+.diffTable th {
+  text-align: left;
+  background: var(--soft);
+  color: var(--muted);
+  padding: 8px;
+  border: 1px solid var(--border);
+}
+.diffNumber {
+  width: 1%;
+  min-width: 3.3em;
+  text-align: right;
+  color: var(--muted);
+  background: var(--soft);
+  padding: 0 8px;
+  vertical-align: top;
+}
+.diffLine {
+  width: 49%;
+  min-width: 200px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  padding: 0 7px;
+  border-right: 1px solid var(--border);
+}
+.diffLine.removed { background: #fff0ee; }
+.diffLine.added { background: #e7f7eb; }
+.diffEnding {
+  padding-inline-start: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+@media (max-width: 680px) {
+  .reviewLayout { grid-template-columns: minmax(0, 1fr); }
+  .reviewSidebar { border-right: 0; border-bottom: 1px solid var(--border); }
 }

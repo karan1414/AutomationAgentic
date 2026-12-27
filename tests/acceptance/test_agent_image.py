@@ -41,7 +41,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream')
         self.end_headers()
-        delta={'role':'assistant','content':json.dumps({'text':'Create a new suite.'})}
+        delta={'role':'assistant','content':json.dumps({
+            'text':'Create a new suite.', 'framework':'No framework found',
+            'test_folders':[], 'reusable_helpers':[], 'conflicts':[],
+        })}
         chunk={'id':'mock','model':'mock','created':12,'object':'chat.completion.chunk',
                'choices':[{'index':0,'delta':delta,'finish_reason':'stop'}]}
         self.wfile.write(('data: '+json.dumps(chunk)+'\\n\\ndata: [DONE]\\n\\n').encode())
@@ -57,4 +60,5 @@ HTTPServer(('127.0.0.1',8543),Handler).serve_forever()
         upload(box.container, {"input.json": json.dumps(payload), "repo/README.md": "New project"})
         assert box.execute(["python", "-m", "packages.runtime.bridge"], cwd="/app") == 0
         response = json.loads(box.run(["cat", "/tmp/result.json"], cwd="/app"))
-        assert "Create a new suite." in response["result"]
+        assert "Create a new suite." in response["result"]["proposed_rules"]
+        assert response["result"]["findings"]["framework"] == "No framework found"

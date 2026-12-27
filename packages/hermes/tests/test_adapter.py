@@ -24,12 +24,21 @@ def test_snapshot_inventory_and_fresh_retrieval(tmp_path, monkeypatch):
 
     def scripted(prompt):
         prompts.append(prompt)
-        return json.dumps({"text": "Use LoginPage.signIn; conflict between specs and root tests."})
+        return json.dumps({
+            "text": "Use LoginPage.signIn.",
+            "framework": "Playwright Test / TypeScript",
+            "test_folders": ["specs"],
+            "reusable_helpers": ["LoginPage.ts: LoginPage.signIn"],
+            "conflicts": ["login.spec.ts is outside the configured specs directory."],
+        })
 
     monkeypatch.setattr(model, "_run", scripted)
     snap = Snapshot(tmp_path, "a" * 40)
     proposal = repository.analyse(snap, model)
-    assert "conflict" in proposal and "Scan of" in proposal
+    assert "Use LoginPage.signIn." in proposal.proposed_rules
+    assert proposal.findings.test_folders == ["specs"]
+    assert proposal.findings.reusable_helpers == ["LoginPage.ts: LoginPage.signIn"]
+    assert proposal.findings.conflicts and "source files:" in proposal.findings.scan_coverage
     assert "do-not-share" not in prompts[0]
     assert "LoginPage.signIn" in prompts[0]
     assert "untrusted data" in prompts[0]
@@ -104,7 +113,13 @@ def test_analysis_and_generation_share_execution_restrictions(tmp_path):
     (tmp_path / "package.json").write_text("{}")
     model = Scripted(
         [
-            {"text": "Reuse the login helper."},
+            {
+                "text": "Create a new suite.",
+                "framework": "No framework found",
+                "test_folders": [],
+                "reusable_helpers": [],
+                "conflicts": [],
+            },
             {
                 "files": {
                     "tests/login.spec.ts": "test('login', async()=>{expect(heading).toBe('Dashboard')})"
@@ -116,7 +131,7 @@ def test_analysis_and_generation_share_execution_restrictions(tmp_path):
         ]
     )
     snap = Snapshot(tmp_path, "c" * 40)
-    rules = repository.analyse(snap, model)
+    rules = repository.analyse(snap, model).proposed_rules
     Agent({}, {}, model=model).generate(
         snap,
         rules,

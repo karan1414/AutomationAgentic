@@ -16,3 +16,10 @@ GRANT SELECT, INSERT, UPDATE (ciphertext,expires_at,refresh_expires_at,updated_a
     ON github_grants TO automation_app;
 GRANT SELECT, INSERT (state_digest,session_digest), DELETE ON github_setup_states TO automation_app;
 GRANT SELECT, INSERT (delivery) ON github_deliveries TO automation_app;
+
+GRANT SELECT, INSERT, UPDATE (last_seen_at), DELETE ON email_sessions TO automation_app;
+GRANT SELECT, INSERT, DELETE ON email_link_requests TO automation_app;
+GRANT SELECT, INSERT, UPDATE (results, artifact, digest) ON verification_batches TO automation_app;
+
+GRANT SELECT, INSERT ON publish_intents TO automation_app;
+GRANT SELECT, INSERT, DELETE ON analysis_preflights TO automation_app;

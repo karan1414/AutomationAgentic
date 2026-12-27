@@ -3,13 +3,15 @@ import os
 from dataclasses import asdict
 from urllib.parse import urlsplit
 
-from packages.core import Evidence, Failure, Patch
+from packages.core import AnalysisResult, Evidence, Failure, Patch, RepositoryFindings
 from packages.core.profiles import endpoints
+from packages.runtime.model import ModelConnection
 from packages.runtime.sandbox import AGENT, sandbox, upload
 
 
 class IsolatedAgent:
-    def __init__(self, project, credentials):
+    def __init__(self, project, credentials, model: ModelConnection | None = None):
+        self.model = model
         self.project = {
             key: project[key] for key in ("provider", "language", "staging_url", "mcp_config")
         }
@@ -18,8 +20,11 @@ class IsolatedAgent:
         }
 
     def call(self, action, snapshot=None, **params):
-        model = {k: os.environ.get(k, "") for k in ("HERMES_API_KEY", "HERMES_MODEL")}
-        model["HERMES_BASE_URL"] = os.getenv("HERMES_BASE_URL", "https://api.openai.com/v1")
+        if self.model:
+            model = self.model.environment()
+        else:
+            model = {k: os.environ.get(k, "") for k in ("HERMES_API_KEY", "HERMES_MODEL")}
+            model["HERMES_BASE_URL"] = os.getenv("HERMES_BASE_URL", "https://api.openai.com/v1")
         if not all(model.values()):
             raise Failure("internal_error", "Set HERMES_MODEL and HERMES_API_KEY on the worker.")
         hosts = [urlsplit(model["HERMES_BASE_URL"]).hostname]
@@ -55,7 +60,8 @@ class IsolatedAgent:
             return result["result"]
 
     def analyse(self, snapshot):
-        return self.call("analyse", snapshot)
+        result = self.call("analyse", snapshot)
+        return AnalysisResult(result["proposed_rules"], RepositoryFindings(**result["findings"]))
 
     def retrieve(self, snapshot, rules, scenario):
         return self.call("retrieve", snapshot, rules=rules, scenario=asdict(scenario))

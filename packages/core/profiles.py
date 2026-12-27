@@ -35,3 +35,20 @@ def endpoints():
 
 def profiles():
     return [{"profile": name, "browser": "chromium"} for name in endpoints()]
+
+
+def approved_staging(url, hosts):
+    try:
+        parsed = urlsplit(url)
+        return (
+            url.startswith("https://")
+            and parsed.hostname in hosts
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and not parsed.query
+            and not parsed.fragment
+            and "\\" not in url
+            and not any(c.isspace() or ord(c) < 32 for c in url)
+        )
+    except ValueError:
+        return False

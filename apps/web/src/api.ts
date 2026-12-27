@@ -8,7 +8,14 @@ export type Session = Schemas['Session'];
 export type Project = Schemas['Project'];
 export type Job = Schemas['Job'];
 export type Framework = Schemas['Framework'];
+export type Batch = Schemas['Batch'];
+export type BatchRequest = Schemas['BatchRequest'];
+export type BatchReview = Schemas['BatchReview'];
+export type DiffFile = Schemas['DiffFile'];
 export type Credentials = Schemas['Credentials'];
+export type ModelConnection = Schemas['ModelConnection'];
+export type ModelSettings = Schemas['ModelSettings'];
+type HostedProject = Schemas['HostedProject'];
 export type NewProject = Schemas['CreateProject'];
 export type Capabilities =
   operations['listCapabilities']['responses'][200]['content']['application/json'];
@@ -46,7 +53,28 @@ export async function readSession(signal: AbortSignal): Promise<Session | null> 
   return response.json();
 }
 
-export function client(csrfToken: string, expired: () => void, demo = false) {
+export async function readSignInMode(signal: AbortSignal): Promise<'email' | 'github'> {
+  try {
+    const response = await fetch('/api/v1/auth/mode', {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), cache: 'no-store',
+    });
+    return response.ok && (await response.json()).mode === 'email' ? 'email' : 'github';
+  } catch {
+    return 'github';
+  }
+}
+
+export async function requestEmailLink(email: string) {
+  const response = await fetch('/api/v1/auth/email/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new ApiError('Could not request a link. Please try again.', 'email_link');
+}
+
+export function client(csrfToken: string, expired: () => void, demo = false, hosted = false) {
   async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const init: RequestInit = {
       method,
@@ -97,6 +125,7 @@ export function client(csrfToken: string, expired: () => void, demo = false) {
   const project = (id: string) => '/projects/' + encodeURIComponent(id);
   return {
     demo,
+    hosted,
     logout: () => request<void>('/auth/logout', 'POST'),
     capabilities: () => request<Capabilities>('/capabilities'),
     installations: (page: number) =>
@@ -112,6 +141,10 @@ export function client(csrfToken: string, expired: () => void, demo = false) {
       request<Project>(project(id) + '/installation', 'PUT', { installation_id: installation }),
     projects: () => list<Project>('/projects'),
     create: (body: NewProject) => request<Project>('/projects', 'POST', body),
+    createHosted: (body: HostedProject) => request<Project>('/projects/hosted', 'POST', body),
+    testModel: (body: ModelConnection) => request<void>('/ai/test', 'POST', body),
+    modelSettings: (id: string) => request<ModelSettings>(project(id) + '/ai'),
+    saveModel: (id: string, body: ModelConnection) => request<void>(project(id) + '/ai', 'PUT', body),
     project: (id: string) => request<Project>(project(id)),
     githubTokenStatus: (id: string) =>
       request<{ status: 'not_connected' | 'connected' | 'reconnect_required' }>(project(id) + '/github-token'),
@@ -123,6 +156,16 @@ export function client(csrfToken: string, expired: () => void, demo = false) {
     job: (id: string, jobId: string) => request<Job>(project(id) + '/jobs/' + encodeURIComponent(jobId)),
     submit: (id: string, body: Schemas['JobRequest']) =>
       request<Job>(project(id) + '/jobs', 'POST', body),
+    batches: (id: string) => list<Batch>(project(id) + '/batches'),
+    batch: (id: string, batchId: string) => request<Batch>(project(id) + '/batches/' + encodeURIComponent(batchId)),
+    submitBatch: (id: string, body: BatchRequest) => request<Batch>(project(id) + '/batches', 'POST', body),
+    batchReview: (id: string, batchId: string) =>
+      request<BatchReview>(project(id) + '/batches/' + encodeURIComponent(batchId) + '/review'),
+    batchBaseStatus: (id: string, batchId: string) =>
+      request<Schemas['BatchBaseStatus']>(project(id) + '/batches/' + encodeURIComponent(batchId) + '/base-status'),
+    publishBatch: (id: string, batchId: string, digest: string, retryOf?: string) =>
+      request<Batch>(project(id) + '/batches/' + encodeURIComponent(batchId) + '/publish', 'POST',
+        { digest, ...(retryOf ? { retry_of: retryOf } : {}) }),
     framework: (id: string, version: number) =>
       request<Framework>(project(id) + '/frameworks/' + version),
     approve: (id: string, version: number, rules: string) =>

@@ -231,4 +231,174 @@ CREATE TABLE github_deliveries (
 );
 
 INSERT INTO schema_migrations(version) VALUES ('002_github_app');
+
+-- 003_email_pilot
+CREATE TABLE email_sessions (
+    digest bytea PRIMARY KEY CHECK (octet_length(digest) = 32),
+    subject uuid NOT NULL,
+    email text NOT NULL,
+    issuer text NOT NULL,
+    expires_at timestamptz NOT NULL DEFAULT now() + interval '7 days',
+    last_seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX email_sessions_expiry ON email_sessions(expires_at);
+
+CREATE TABLE email_link_requests (
+    email_digest bytea NOT NULL CHECK (octet_length(email_digest) = 32),
+    requested_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX email_link_requests_recent ON email_link_requests(requested_at);
+
+ALTER TABLE projects
+    ALTER COLUMN staging_url DROP NOT NULL,
+    ADD COLUMN github_access text NOT NULL DEFAULT 'installation'
+        CHECK (github_access IN ('installation', 'token')),
+    ADD CONSTRAINT staging_required_for_legacy CHECK (staging_url IS NOT NULL OR github_access = 'token'),
+    DROP CONSTRAINT connected_installation,
+    ADD CONSTRAINT connected_installation CHECK (
+        NOT github_connected OR (github_access = 'token' AND installation_id IS NULL)
+        OR (github_access = 'installation' AND installation_id IS NOT NULL)
+    );
+
+INSERT INTO schema_migrations(version) VALUES ('003_email_pilot');
+
+-- 004_repository_findings
+ALTER TABLE frameworks ADD COLUMN findings jsonb CHECK (jsonb_typeof(findings) = 'object');
+
+CREATE OR REPLACE FUNCTION protect_framework() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.approved_at IS NOT NULL THEN
+            RAISE EXCEPTION 'insert a proposal first';
+        END IF;
+    ELSIF OLD.approved_at IS NOT NULL OR NEW.approved_at IS NULL OR
+        ROW(NEW.project_id, NEW.version, NEW.analysis_id, NEW.source_sha, NEW.proposed_rules, NEW.findings, NEW.created_at)
+        IS DISTINCT FROM
+        ROW(OLD.project_id, OLD.version, OLD.analysis_id, OLD.source_sha, OLD.proposed_rules, OLD.findings, OLD.created_at)
+    THEN
+        RAISE EXCEPTION 'only the first approval may change a proposal';
+    END IF;
+    IF NEW.approved_at IS NOT NULL AND NEW.approved_by IS DISTINCT FROM
+        (SELECT owner_id FROM projects WHERE id = NEW.project_id) THEN
+        RAISE EXCEPTION 'only the project owner can approve';
+    END IF;
+    RETURN NEW;
+END $$;
+
+INSERT INTO schema_migrations(version) VALUES ('004_repository_findings');
+
+-- 005_verification_batches
+-- Review-only jobs share the existing queue and approval FK, but can never publish.
+ALTER TABLE jobs
+    ADD COLUMN review_only boolean NOT NULL DEFAULT false,
+    ADD COLUMN work_items integer NOT NULL DEFAULT 1 CHECK (work_items BETWEEN 1 AND 5),
+    DROP CONSTRAINT jobs_check,
+    DROP CONSTRAINT jobs_check2,
+    DROP CONSTRAINT jobs_check9,
+    ADD CONSTRAINT job_input CHECK (
+        (kind = 'analysis' AND num_nonnulls(framework_version,input_type,input_text) = 0)
+        OR (kind = 'generation' AND framework_version IS NOT NULL
+            AND num_nonnulls(input_type,input_text) = CASE WHEN review_only THEN 0 ELSE 2 END)
+    ),
+    ADD CONSTRAINT job_completion_stage CHECK (
+        status NOT IN ('succeeded','draft_pr') OR stage = CASE
+            WHEN kind = 'analysis' THEN 'analyse' WHEN review_only THEN 'verify' ELSE 'publish' END
+    ),
+    ADD CONSTRAINT job_publication CHECK (
+        (pr_url IS NOT NULL) = (NOT review_only AND kind = 'generation'
+            AND status IN ('succeeded','draft_pr'))
+    ),
+    ADD CONSTRAINT review_only_job CHECK (
+        (NOT review_only AND work_items = 1) OR (review_only AND kind = 'generation'
+            AND status <> 'draft_pr' AND stage <> 'publish' AND commit_sha IS NULL
+            AND (status <> 'succeeded' OR test_result IS NOT NULL))
+    );
+
+CREATE TABLE verification_batches (
+    job_id uuid PRIMARY KEY REFERENCES jobs(id),
+    inputs jsonb NOT NULL CHECK (jsonb_typeof(inputs) = 'array'),
+    staging_ref text NOT NULL,
+    results jsonb NOT NULL CHECK (jsonb_typeof(results) = 'array'),
+    artifact jsonb,
+    digest text CHECK (digest ~ '^[0-9a-f]{64}$'),
+    CHECK ((artifact IS NULL) = (digest IS NULL))
+);
+
+CREATE FUNCTION protect_batch_artifact() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.artifact IS NOT NULL THEN
+        RAISE EXCEPTION 'verified batch artifacts are immutable';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER immutable_batch_artifact BEFORE UPDATE ON verification_batches
+    FOR EACH ROW EXECUTE FUNCTION protect_batch_artifact();
+
+CREATE OR REPLACE VIEW job_results AS
+    SELECT j.id, j.project_id, j.kind, j.status, j.stage,
+           coalesce(j.framework_version, f.version) AS framework_version,
+           j.attempts, j.repairs, j.base_sha, j.commit_sha, j.test_result,
+           j.pr_url, j.summary, j.error_code, j.created_at, j.finished_at
+      FROM jobs j LEFT JOIN frameworks f ON j.id = f.analysis_id
+     WHERE NOT j.review_only;
+
+INSERT INTO schema_migrations(version) VALUES ('005_verification_batches');
+
+-- 006_draft_publication
+-- A publish request is a separate leased job; verification jobs remain read-only.
+ALTER TABLE jobs
+    ADD COLUMN publish_batch_id uuid REFERENCES verification_batches(job_id),
+    ADD COLUMN review_digest text CHECK (review_digest ~ '^[0-9a-f]{64}$'),
+    DROP CONSTRAINT job_input,
+    DROP CONSTRAINT jobs_error_code_check,
+    ADD CONSTRAINT jobs_error_code_check CHECK (error_code IN ('needs_input','access_denied','repo_changed',
+        'stale_base','mcp_unavailable','locator_unverified','unsafe_change','timeout',
+        'verification_failed','publication_failed','internal_error')),
+    ADD CONSTRAINT job_input CHECK (
+        (kind = 'analysis' AND num_nonnulls(framework_version,input_type,input_text) = 0)
+        OR (kind = 'generation' AND framework_version IS NOT NULL AND num_nonnulls(input_type,input_text)
+            = CASE WHEN review_only OR publish_batch_id IS NOT NULL THEN 0 ELSE 2 END)
+    ),
+    ADD CONSTRAINT explicit_publication CHECK (
+        (publish_batch_id IS NULL AND review_digest IS NULL)
+        OR (publish_batch_id IS NOT NULL AND review_digest IS NOT NULL AND kind = 'generation'
+            AND NOT review_only AND base_sha IS NOT NULL AND stage = 'publish')
+    );
+
+CREATE UNIQUE INDEX one_live_or_published_batch_pr ON jobs(publish_batch_id)
+    WHERE publish_batch_id IS NOT NULL AND status IN ('queued','running','succeeded','draft_pr');
+CREATE INDEX batch_publish_history ON jobs(publish_batch_id, created_at DESC, id DESC)
+    WHERE publish_batch_id IS NOT NULL;
+
+CREATE OR REPLACE VIEW job_results AS
+    SELECT j.id, j.project_id, j.kind, j.status, j.stage,
+           coalesce(j.framework_version, f.version) AS framework_version,
+           j.attempts, j.repairs, j.base_sha, j.commit_sha, j.test_result,
+           j.pr_url, j.summary, j.error_code, j.created_at, j.finished_at
+      FROM jobs j LEFT JOIN frameworks f ON j.id = f.analysis_id
+     WHERE NOT j.review_only AND j.publish_batch_id IS NULL;
+
+INSERT INTO schema_migrations(version) VALUES ('006_draft_publication');
+
+-- 007_publish_intents
+CREATE TABLE publish_intents (
+    project_id uuid NOT NULL REFERENCES projects(id),
+    request_key uuid NOT NULL,
+    request_digest bytea NOT NULL CHECK (octet_length(request_digest) = 32),
+    attempt_id uuid NOT NULL REFERENCES jobs(id),
+    PRIMARY KEY (project_id, request_key)
+);
+
+INSERT INTO publish_intents(project_id, request_key, request_digest, attempt_id)
+SELECT project_id, request_key, request_digest, id FROM jobs WHERE publish_batch_id IS NOT NULL;
+
+CREATE TABLE analysis_preflights (
+    owner_id text NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX analysis_preflights_recent ON analysis_preflights(owner_id, requested_at);
+CREATE INDEX analysis_preflights_expiry ON analysis_preflights(requested_at);
+
+INSERT INTO schema_migrations(version) VALUES ('007_publish_intents');
 COMMIT;

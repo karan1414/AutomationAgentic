@@ -18,12 +18,23 @@ MIGRATION = (DATABASE / "migrations/001_auth.sql").read_text()
 
 
 GITHUB_MIGRATION = (DATABASE / "migrations/002_github_app.sql").read_text()
+EMAIL_MIGRATION = (DATABASE / "migrations/003_email_pilot.sql").read_text()
+FINDINGS_MIGRATION = (DATABASE / "migrations/004_repository_findings.sql").read_text()
+BATCH_MIGRATION = (DATABASE / "migrations/005_verification_batches.sql").read_text()
+PUBLICATION_MIGRATION = (DATABASE / "migrations/006_draft_publication.sql").read_text()
 
+
+INTENTS_MIGRATION = (DATABASE / "migrations/007_publish_intents.sql").read_text()
 
 def test_bootstrap_includes_auth_migration():
     # Fresh bootstrap is a standalone SQL file for both psycopg and psql.
     assert MIGRATION in FRESH
     assert GITHUB_MIGRATION in FRESH
+    assert EMAIL_MIGRATION in FRESH
+    assert FINDINGS_MIGRATION in FRESH
+    assert BATCH_MIGRATION in FRESH
+    assert PUBLICATION_MIGRATION in FRESH
+    assert INTENTS_MIGRATION in FRESH
 
 
 @pytest.fixture
@@ -62,8 +73,17 @@ def test_populated_upgrade_preserves_owner_and_approval_history(empty):
         before = history()
         conn.execute(MIGRATION)
         conn.execute(GITHUB_MIGRATION)
+        conn.execute(EMAIL_MIGRATION)
+        conn.execute(FINDINGS_MIGRATION)
+        conn.execute(BATCH_MIGRATION)
+        conn.execute(PUBLICATION_MIGRATION)
+        conn.execute(INTENTS_MIGRATION)
         for row in before[0]:
-            row.update(installation_id=None, github_connected=False)
+            row.update(installation_id=None, github_connected=False, github_access="installation")
+        for row in before[1]:
+            row["findings"] = None
+        for row in before[2]:
+            row.update(review_only=False, work_items=1, publish_batch_id=None, review_digest=None)
         # An operator, not a user's first login, binds legacy ownership.
         conn.execute("INSERT INTO auth_users(github_id,legacy_owner_id) VALUES (41,'issuer:alice')")
     first = empty.create_session(41, "first", b"a" * 32)

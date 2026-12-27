@@ -2,12 +2,12 @@
 
 import re
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from packages.core import Failure
-from packages.core.profiles import profiles
+from packages.core.profiles import approved_staging, profiles
+from packages.runtime.model import ModelConnection
 
 PROFILE = {"profile": "managed-playwright", "browser": "chromium"}
 SECRET = re.compile(
@@ -66,21 +66,7 @@ class Project(Installation):
             raise Failure("unsupported_stack", "Select Playwright and TypeScript.")
         if self.mcp_config.model_dump() not in profiles():
             raise Failure("invalid_mcp", "Choose a supported MCP profile.")
-        try:
-            url = urlsplit(self.staging_url)
-            allowed = (
-                self.staging_url.startswith("https://")
-                and url.hostname in staging_hosts
-                and url.port in (None, 443)
-                and url.username is None
-                and not url.query
-                and not url.fragment
-                and "\\" not in self.staging_url
-                and not any(c.isspace() or ord(c) < 32 for c in self.staging_url)
-            )
-        except ValueError:
-            allowed = False
-        if not allowed:
+        if not approved_staging(self.staging_url, staging_hosts):
             raise Failure("invalid_input", "Use an approved HTTPS staging URL without credentials.")
 
 
@@ -92,6 +78,15 @@ class GitHubToken(Input):
         if not self.github_token.isascii() or any(c.isspace() for c in self.github_token):
             raise ValueError("Invalid GitHub token")
         return self
+
+
+class HostedProject(GitHubToken):
+    name: Text = Field(max_length=100)
+    repository_url: str = Field(
+        max_length=220, pattern=r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    )
+    base_branch: Text | None = Field(default=None, max_length=255)
+    ai: ModelConnection
 
 
 class Approval(Input):
@@ -106,3 +101,36 @@ class Generation(Input):
     kind: Literal["generation"]
     input_type: Literal["test_case", "feature"]
     input_text: Text = Field(max_length=100_000)
+
+
+class PublishBatch(Input):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    retry_of: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+
+class BatchFile(Input):
+    name: str = Field(max_length=128, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_. -]*\.(?:[Ff][Ee][Aa][Tt][Uu][Rr][Ee]|[Tt][Xx][Tt])$")
+    text: Text = Field(max_length=100_000, repr=False)
+
+
+class TestAccount(Input):
+    username: Text = Field(max_length=256, repr=False)
+    password: Text = Field(max_length=1024, repr=False)
+
+
+class BatchRequest(Input):
+    framework_version: int = Field(ge=1, le=2**31 - 1)
+    staging_url: Text = Field(max_length=2048, repr=False)
+    credentials: TestAccount | None = Field(default=None, repr=False)
+    files: list[BatchFile] = Field(min_length=1, max_length=5, repr=False)
+
+    @model_validator(mode="after")
+    def validate_files(self):
+        names = {item.name.lower() for item in self.files}
+        if len(names) != len(self.files):
+            raise ValueError("Duplicate file names")
+        if any(not item.text.removeprefix("\ufeff").strip() for item in self.files):
+            raise ValueError("Empty file")
+        if sum(len(item.text.encode("utf8")) for item in self.files) > 200_000:
+            raise ValueError("Batch size exceeded")
+        return self

@@ -41,3 +41,7 @@ check-migrations:
 
 check-session:
 	sh infra/check-session.sh
+
+.PHONY: login-demo
+login-demo:
+	sh infra/login-demo.sh
